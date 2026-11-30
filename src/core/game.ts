@@ -1,0 +1,534 @@
+import {
+  BALL_LEFT_BONUS,
+  BALL_R,
+  BALL_SPEED,
+  BLOCK_INSET,
+  BOARD_CLEAR_BONUS,
+  BOARD_Y,
+  BOMB_CHAIN_DELAY,
+  CELL,
+  COLS,
+  COMBO_MAX,
+  COMBO_WINDOW,
+  DESCEND_TIME,
+  FAST_FORWARD_AFTER,
+  FIRE_INTERVAL,
+  FIRE_WINDOW_MAX,
+  FLOOR_Y,
+  GRID_ROWS,
+  LAUNCH_X,
+  LAUNCH_Y,
+  MAX_ACTIVE_BALLS,
+  MAX_OWNED_BALLS,
+  MIN_AIM_DEG,
+  MIN_BOUNCE_DEG,
+  PHYS_DT,
+  POINTS_PER_HP,
+  PRISM_SPLIT_DEG,
+  RECALL_AFTER,
+  ROW_CLEAR_BONUS,
+  ROWS_PER_LEVEL,
+  SAFE_ROWS,
+  START_ROWS,
+  SUBSTEPS,
+  TOP_Y,
+  WORLD_W,
+} from './constants';
+import { generateRow, levelParams } from './generator';
+import { Ball, Block, BlockType, Ev, GameEvent, Phase } from './types';
+
+const TRAIL = 8;
+const EVENT_CAP = 1024;
+const DEG = Math.PI / 180;
+const SPLIT_COS = Math.cos(PRISM_SPLIT_DEG * DEG);
+const SPLIT_SIN = Math.sin(PRISM_SPLIT_DEG * DEG);
+const MIN_VY = Math.sin(MIN_BOUNCE_DEG * DEG) * BALL_SPEED;
+
+export function blockLeft(col: number): number {
+  return col * CELL + BLOCK_INSET;
+}
+export function blockTop(row: number): number {
+  return BOARD_Y + row * CELL + BLOCK_INSET;
+}
+export const BLOCK_SIZE = CELL - BLOCK_INSET * 2;
+
+/**
+ * Pure game state + fixed-step simulation. Knows nothing about canvas, audio or DOM.
+ * Communicates outward only through the reusable `events` buffer, drained once per frame.
+ */
+export class Game {
+  readonly grid: Block[] = [];
+  readonly balls: Ball[] = [];
+  readonly events: GameEvent[] = [];
+  eventCount = 0;
+
+  seed = '';
+  phase: Phase = Phase.Aim;
+  score = 0;
+  level = 1;
+  rowsCleared = 0;
+  ownedBalls = 1;
+  destroyed = 0;
+  turn = 0;
+  rowsSpawned = 0;
+  /** turns left before the board is forced down even if the player keeps hitting */
+  pressure = 3;
+
+  combo = 0;
+  comboTimer = 0;
+  maxCombo = 0;
+  /** 1→0 while the board slides down one row (render offsets blocks by this) */
+  descendT = 0;
+  turnTime = 0;
+  fastForward = false;
+
+  private toFire = 0;
+  private fireTimer = 0;
+  private fireInterval = FIRE_INTERVAL;
+  private aimX = 0;
+  private aimY = -1;
+  private destroyedThisTurn = 0;
+  private pendingSplitGain = 0;
+  private fuses = 0;
+  private readonly rowBuf = new Int8Array(COLS);
+  private readonly hpBuf = new Uint8Array(COLS);
+  private nextRowId = 1;
+
+  constructor() {
+    for (let i = 0; i < GRID_ROWS * COLS; i++) {
+      this.grid.push({ alive: false, type: BlockType.Normal, hp: 0, maxHp: 0, flash: 0, rowId: 0, fuse: -1 });
+    }
+    for (let i = 0; i < MAX_ACTIVE_BALLS; i++) {
+      this.balls.push({
+        active: false, x: 0, y: 0, px: 0, py: 0, vx: 0, vy: 0, temp: false,
+        trail: new Float32Array(TRAIL * 2), trailHead: 0, trailLen: 0,
+      });
+    }
+    for (let i = 0; i < EVENT_CAP; i++) this.events.push({ type: Ev.Fire, x: 0, y: 0, v: 0, kind: BlockType.Normal });
+  }
+
+  reset(seed: string): void {
+    this.seed = seed;
+    for (const b of this.grid) { b.alive = false; b.fuse = -1; b.flash = 0; }
+    for (const b of this.balls) b.active = false;
+    this.phase = Phase.Aim;
+    this.score = 0;
+    this.level = 1;
+    this.rowsCleared = 0;
+    this.ownedBalls = 1;
+    this.destroyed = 0;
+    this.turn = 0;
+    this.rowsSpawned = 0;
+    this.combo = 0;
+    this.comboTimer = 0;
+    this.maxCombo = 0;
+    this.toFire = 0;
+    this.fuses = 0;
+    this.pendingSplitGain = 0;
+    this.eventCount = 0;
+    this.turnTime = 0;
+    this.fastForward = false;
+    this.pressure = levelParams(1).pressure;
+    for (let i = 0; i < START_ROWS; i++) this.descend(false);
+    this.descendT = 0;
+  }
+
+  cell(row: number, col: number): Block {
+    return this.grid[row * COLS + col]!;
+  }
+
+  activeBallCount(): number {
+    let n = 0;
+    for (const b of this.balls) if (b.active) n++;
+    return n;
+  }
+
+  /** Lowest occupied row index, -1 if board empty. */
+  lowestRow(): number {
+    for (let r = GRID_ROWS - 1; r >= 0; r--) {
+      for (let c = 0; c < COLS; c++) if (this.cell(r, c).alive) return r;
+    }
+    return -1;
+  }
+
+  canFire(): boolean {
+    return this.phase === Phase.Aim && this.descendT <= 0;
+  }
+
+  /** Normalises an aim vector, clamping it above MIN_AIM_DEG. Returns false if not aimable. */
+  static clampAim(dx: number, dy: number, out: { x: number; y: number }): boolean {
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-3) return false;
+    let a = Math.atan2(-dy, dx); // 0 = right, 90° = straight up
+    if (a < 0) a = dx >= 0 ? MIN_AIM_DEG * DEG : (180 - MIN_AIM_DEG) * DEG;
+    a = Math.min(Math.max(a, MIN_AIM_DEG * DEG), (180 - MIN_AIM_DEG) * DEG);
+    out.x = Math.cos(a);
+    out.y = -Math.sin(a);
+    return true;
+  }
+
+  fire(dirX: number, dirY: number): boolean {
+    if (!this.canFire()) return false;
+    const len = Math.hypot(dirX, dirY);
+    if (len < 1e-6 || dirY >= 0) return false;
+    this.aimX = dirX / len;
+    this.aimY = dirY / len;
+    this.phase = Phase.Flying;
+    this.toFire = this.ownedBalls;
+    this.fireInterval = Math.min(FIRE_INTERVAL, FIRE_WINDOW_MAX / Math.max(1, this.ownedBalls));
+    this.fireTimer = 0;
+    this.destroyedThisTurn = 0;
+    this.combo = 0;
+    this.comboTimer = 0;
+    this.turnTime = 0;
+    this.fastForward = false;
+    this.turn++;
+    this.emit(Ev.Fire, LAUNCH_X, LAUNCH_Y, this.ownedBalls);
+    return true;
+  }
+
+  /** Advance one fixed physics tick (PHYS_DT). */
+  step(): void {
+    const dt = PHYS_DT;
+    for (const b of this.grid) if (b.flash > 0) b.flash -= dt;
+    if (this.descendT > 0) this.descendT = Math.max(0, this.descendT - dt / DESCEND_TIME);
+    if (this.phase !== Phase.Flying) return;
+
+    this.turnTime += dt;
+    if (!this.fastForward && this.turnTime > FAST_FORWARD_AFTER) {
+      this.fastForward = true;
+      this.emit(Ev.FastForward, LAUNCH_X, LAUNCH_Y, 0);
+    }
+    const passes = this.fastForward ? 2 : 1;
+    for (let p = 0; p < passes; p++) this.tick(dt);
+
+    if (this.turnTime > RECALL_AFTER) {
+      for (const b of this.balls) if (b.active) this.collect(b);
+      this.toFire = 0;
+    }
+    if (this.toFire === 0 && this.fuses === 0 && this.activeBallCount() === 0) this.endTurn();
+  }
+
+  private tick(dt: number): void {
+    // volley
+    if (this.toFire > 0) {
+      this.fireTimer -= dt;
+      while (this.toFire > 0 && this.fireTimer <= 0) {
+        this.spawnBall(LAUNCH_X, LAUNCH_Y - BALL_R - 1, this.aimX * BALL_SPEED, this.aimY * BALL_SPEED, false);
+        this.toFire--;
+        this.fireTimer += this.fireInterval;
+      }
+    }
+    // combo window
+    if (this.comboTimer > 0) {
+      this.comboTimer -= dt;
+      if (this.comboTimer <= 0) this.combo = 0;
+    }
+    // bomb chain
+    if (this.fuses > 0) {
+      for (let i = 0; i < this.grid.length; i++) {
+        const b = this.grid[i]!;
+        if (b.fuse < 0) continue;
+        b.fuse -= dt;
+        if (b.fuse <= 0) {
+          b.fuse = -1;
+          this.fuses--;
+          this.detonate((i / COLS) | 0, i % COLS);
+        }
+      }
+    }
+    const sub = dt / SUBSTEPS;
+    for (const ball of this.balls) {
+      if (!ball.active) continue;
+      ball.px = ball.x;
+      ball.py = ball.y;
+      for (let s = 0; s < SUBSTEPS && ball.active; s++) this.moveBall(ball, sub);
+      if (ball.active) {
+        const h = ball.trailHead;
+        ball.trail[h * 2] = ball.x;
+        ball.trail[h * 2 + 1] = ball.y;
+        ball.trailHead = (h + 1) % TRAIL;
+        if (ball.trailLen < TRAIL) ball.trailLen++;
+      }
+    }
+  }
+
+  private spawnBall(x: number, y: number, vx: number, vy: number, temp: boolean): Ball | null {
+    for (const b of this.balls) {
+      if (b.active) continue;
+      b.active = true;
+      b.x = b.px = x;
+      b.y = b.py = y;
+      b.vx = vx;
+      b.vy = vy;
+      b.temp = temp;
+      b.trailHead = 0;
+      b.trailLen = 0;
+      return b;
+    }
+    return null;
+  }
+
+  private collect(b: Ball): void {
+    b.active = false;
+    this.emit(Ev.BallReturn, b.x, FLOOR_Y, b.temp ? 1 : 0);
+  }
+
+  private moveBall(ball: Ball, dt: number): void {
+    ball.x += ball.vx * dt;
+    ball.y += ball.vy * dt;
+
+    // walls
+    if (ball.x < BALL_R) {
+      ball.x = BALL_R;
+      if (ball.vx < 0) { ball.vx = -ball.vx; this.emit(Ev.Wall, 0, ball.y, 0); }
+    } else if (ball.x > WORLD_W - BALL_R) {
+      ball.x = WORLD_W - BALL_R;
+      if (ball.vx > 0) { ball.vx = -ball.vx; this.emit(Ev.Wall, WORLD_W, ball.y, 0); }
+    }
+    if (ball.y < TOP_Y + BALL_R) {
+      ball.y = TOP_Y + BALL_R;
+      if (ball.vy < 0) { ball.vy = -ball.vy; this.emit(Ev.Wall, ball.x, TOP_Y, 1); }
+    }
+    if (ball.y > FLOOR_Y - BALL_R && ball.vy > 0) {
+      this.collect(ball);
+      return;
+    }
+
+    // blocks: test the cells overlapping the ball's bounding box, resolve the deepest contact
+    const c0 = Math.max(0, Math.floor((ball.x - BALL_R) / CELL));
+    const c1 = Math.min(COLS - 1, Math.floor((ball.x + BALL_R) / CELL));
+    const r0 = Math.max(0, Math.floor((ball.y - BALL_R - BOARD_Y) / CELL));
+    const r1 = Math.min(GRID_ROWS - 1, Math.floor((ball.y + BALL_R - BOARD_Y) / CELL));
+    let best = -1;
+    let bestPen = 0;
+    let nx = 0;
+    let ny = 0;
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        const blk = this.cell(r, c);
+        if (!blk.alive) continue;
+        const L = blockLeft(c);
+        const T = blockTop(r);
+        const R = L + BLOCK_SIZE;
+        const B = T + BLOCK_SIZE;
+        const qx = ball.x < L ? L : ball.x > R ? R : ball.x;
+        const qy = ball.y < T ? T : ball.y > B ? B : ball.y;
+        let dx = ball.x - qx;
+        let dy = ball.y - qy;
+        const d2 = dx * dx + dy * dy;
+        if (d2 >= BALL_R * BALL_R) continue;
+        let pen: number;
+        if (d2 > 1e-9) {
+          const d = Math.sqrt(d2);
+          pen = BALL_R - d;
+          dx /= d;
+          dy /= d;
+        } else {
+          // centre inside the box: push out along the shallowest axis
+          const pl = ball.x - L, pr = R - ball.x, pt = ball.y - T, pb = B - ball.y;
+          const m = Math.min(pl, pr, pt, pb);
+          pen = m + BALL_R;
+          dx = m === pl ? -1 : m === pr ? 1 : 0;
+          dy = dx !== 0 ? 0 : m === pt ? -1 : 1;
+        }
+        if (pen > bestPen) {
+          bestPen = pen;
+          best = r * COLS + c;
+          nx = dx;
+          ny = dy;
+        }
+      }
+    }
+    if (best < 0) return;
+    ball.x += nx * bestPen;
+    ball.y += ny * bestPen;
+    const vn = ball.vx * nx + ball.vy * ny;
+    if (vn < 0) {
+      ball.vx -= 2 * vn * nx;
+      ball.vy -= 2 * vn * ny;
+    }
+    this.keepAngle(ball);
+    const blk = this.grid[best]!;
+    const row = (best / COLS) | 0;
+    const col = best % COLS;
+    if (blk.type === BlockType.Prism && blk.hp > 0) {
+      // signature: the ball refracts into two at ±14° around its reflected heading
+      const vx = ball.vx, vy = ball.vy;
+      ball.vx = vx * SPLIT_COS - vy * SPLIT_SIN;
+      ball.vy = vx * SPLIT_SIN + vy * SPLIT_COS;
+      this.keepAngle(ball);
+      if (this.activeBallCount() < MAX_ACTIVE_BALLS) {
+        const nb = this.spawnBall(ball.x, ball.y, vx * SPLIT_COS + vy * SPLIT_SIN, -vx * SPLIT_SIN + vy * SPLIT_COS, true);
+        if (nb) this.keepAngle(nb);
+        this.emit(Ev.PrismSplit, ball.x, ball.y, 0);
+      }
+    }
+    this.damage(row, col, 1, ball.x, ball.y);
+  }
+
+  /** Prevent near-horizontal trajectories that would ping-pong between the side walls forever. */
+  private keepAngle(b: Ball): void {
+    if (Math.abs(b.vy) < MIN_VY) {
+      b.vy = b.vy < 0 || (b.vy === 0 && b.y > (TOP_Y + FLOOR_Y) / 2) ? -MIN_VY : MIN_VY;
+      const sx = Math.sqrt(BALL_SPEED * BALL_SPEED - MIN_VY * MIN_VY);
+      b.vx = b.vx < 0 ? -sx : sx;
+    }
+  }
+
+  private damage(row: number, col: number, amount: number, hx: number, hy: number): void {
+    const blk = this.cell(row, col);
+    if (!blk.alive || blk.hp <= 0) return;
+    blk.hp -= amount;
+    blk.flash = 0.09;
+    if (blk.hp > 0) {
+      this.emit(Ev.Hit, hx, hy, blk.hp, blk.type);
+      return;
+    }
+    this.destroy(row, col);
+  }
+
+  private destroy(row: number, col: number): void {
+    const blk = this.cell(row, col);
+    blk.alive = false;
+    blk.hp = 0;
+    if (blk.fuse >= 0) {
+      blk.fuse = -1;
+      this.fuses--;
+    }
+    this.destroyed++;
+    this.destroyedThisTurn++;
+    const cx = col * CELL + CELL / 2;
+    const cy = BOARD_Y + row * CELL + CELL / 2;
+
+    if (this.comboTimer > 0) this.combo = Math.min(COMBO_MAX, this.combo + 1);
+    else this.combo = 1;
+    this.comboTimer = COMBO_WINDOW;
+    if (this.combo > this.maxCombo) this.maxCombo = this.combo;
+    const pts = blk.maxHp * POINTS_PER_HP * this.combo;
+    this.score += pts;
+    this.emit(Ev.Destroy, cx, cy, pts, blk.type);
+    if (this.combo >= 2) this.emit(Ev.Combo, cx, cy, this.combo);
+
+    if (blk.type === BlockType.Split) {
+      this.pendingSplitGain++;
+      this.emit(Ev.SplitGain, cx, cy, 1);
+    } else if (blk.type === BlockType.Bomb) {
+      this.emit(Ev.Explode, cx, cy, 0);
+      this.detonate(row, col);
+    }
+
+    // row cleared?
+    let any = false;
+    for (let c = 0; c < COLS; c++) if (this.cell(row, c).alive) { any = true; break; }
+    if (!any) {
+      this.rowsCleared++;
+      const inFlight = this.activeBallCount();
+      const bonus = ROW_CLEAR_BONUS * this.level + BALL_LEFT_BONUS * inFlight;
+      this.score += bonus;
+      this.emit(Ev.RowClear, WORLD_W / 2, cy, bonus);
+      const lvl = 1 + Math.floor(this.rowsCleared / ROWS_PER_LEVEL);
+      if (lvl > this.level) {
+        this.level = lvl;
+        this.emit(Ev.LevelUp, WORLD_W / 2, cy, lvl);
+      }
+      if (this.lowestRow() < 0) {
+        this.score += BOARD_CLEAR_BONUS;
+        this.emit(Ev.BoardClear, WORLD_W / 2, (TOP_Y + FLOOR_Y) / 2, BOARD_CLEAR_BONUS);
+      }
+    }
+  }
+
+  /** Bomb: neighbouring blocks (1-cell radius, 8-way) are destroyed; bombs among them chain after a beat. */
+  private detonate(row: number, col: number): void {
+    for (let dr = -1; dr <= 1; dr++) {
+      for (let dc = -1; dc <= 1; dc++) {
+        const r = row + dr, c = col + dc;
+        if ((dr === 0 && dc === 0) || r < 0 || c < 0 || r >= GRID_ROWS || c >= COLS) continue;
+        const n = this.cell(r, c);
+        if (!n.alive || n.fuse >= 0) continue;
+        if (n.type === BlockType.Bomb) {
+          n.fuse = BOMB_CHAIN_DELAY;
+          n.flash = BOMB_CHAIN_DELAY + 0.05;
+          this.fuses++;
+          // the chained bomb itself dies when its fuse runs out (scored then)
+        } else {
+          const cx = c * CELL + CELL / 2, cy = BOARD_Y + r * CELL + CELL / 2;
+          this.damage(r, c, n.hp, cx, cy);
+        }
+      }
+    }
+    // a fused bomb at (row,col) detonating via timer must die too
+    const self = this.cell(row, col);
+    if (self.alive && self.type === BlockType.Bomb) {
+      self.hp = 1;
+      this.damage(row, col, 1, col * CELL + CELL / 2, BOARD_Y + row * CELL + CELL / 2);
+    }
+  }
+
+  private endTurn(): void {
+    this.phase = Phase.Aim;
+    if (this.pendingSplitGain > 0) {
+      this.ownedBalls = Math.min(MAX_OWNED_BALLS, this.ownedBalls + this.pendingSplitGain);
+      this.pendingSplitGain = 0;
+    }
+    this.combo = 0;
+    this.comboTimer = 0;
+    this.fastForward = false;
+    // Rule: a turn that destroyed nothing drops the board. Pressure clock (see README) also
+    // drops it every few turns so a run stays 2–3 minutes; an empty board refills immediately.
+    let drop = this.destroyedThisTurn === 0;
+    if (!drop) {
+      this.pressure--;
+      if (this.pressure <= 0) drop = true;
+    }
+    if (this.lowestRow() < 0) drop = true;
+    this.emit(Ev.TurnEnd, LAUNCH_X, LAUNCH_Y, drop ? 1 : 0);
+    if (drop) {
+      this.pressure = levelParams(this.level).pressure;
+      this.descend(true);
+      if (this.lowestRow() >= SAFE_ROWS) {
+        this.phase = Phase.Over;
+        this.emit(Ev.GameOver, WORLD_W / 2, (TOP_Y + FLOOR_Y) / 2, this.score);
+      }
+    }
+  }
+
+  /** Shift every block down one row and spawn a fresh seeded row on top. */
+  private descend(animate: boolean): void {
+    for (let r = GRID_ROWS - 1; r >= 1; r--) {
+      for (let c = 0; c < COLS; c++) {
+        const dst = this.cell(r, c), src = this.cell(r - 1, c);
+        dst.alive = src.alive; dst.type = src.type; dst.hp = src.hp; dst.maxHp = src.maxHp;
+        dst.flash = 0; dst.rowId = src.rowId; dst.fuse = -1;
+      }
+    }
+    generateRow(this.seed, this.rowsSpawned++, this.level, this.rowBuf, this.hpBuf);
+    const id = this.nextRowId++;
+    for (let c = 0; c < COLS; c++) {
+      const b = this.cell(0, c);
+      const t = this.rowBuf[c]!;
+      b.flash = 0;
+      b.fuse = -1;
+      b.rowId = id;
+      if (t < 0) { b.alive = false; b.hp = 0; continue; }
+      b.alive = true;
+      b.type = t as BlockType;
+      b.hp = b.maxHp = this.hpBuf[c]!;
+    }
+    if (animate) {
+      this.descendT = 1;
+      this.emit(Ev.Descend, WORLD_W / 2, BOARD_Y, 0);
+    }
+  }
+
+  private emit(type: Ev, x: number, y: number, v: number, kind: BlockType = BlockType.Normal): void {
+    if (this.eventCount >= EVENT_CAP) return;
+    const e = this.events[this.eventCount++]!;
+    e.type = type;
+    e.x = x;
+    e.y = y;
+    e.v = v;
+    e.kind = kind;
+  }
+}

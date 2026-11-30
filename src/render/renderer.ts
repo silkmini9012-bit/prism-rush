@@ -1,0 +1,705 @@
+import {
+  BALL_R, BOARD_Y, CELL, COLS, DANGER_Y, FLOOR_Y, GRID_ROWS, LAUNCH_X, LAUNCH_Y, ROWS_PER_LEVEL,
+  SAFE_ROWS, TOP_Y, WORLD_H, WORLD_W,
+} from '../core/constants';
+import { BLOCK_SIZE, Game, blockLeft, blockTop } from '../core/game';
+import { castRay, Ray } from '../core/aim';
+import { BlockType, Phase } from '../core/types';
+import { ParticlePool, PK } from './particles';
+import { BG, DANGER, DIM, INK, SPECTRUM, TYPE_CSS, TYPE_RGB } from './palette';
+import { bakeBlocks, bakeGlow, bakeGrain, bakeLogoPrism, BlockSprites, Sprite } from './sprites';
+
+const TAU = Math.PI * 2;
+const FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans KR", sans-serif';
+const SCORE_FONT = `800 66px ${FONT}`;
+const MAX_POPUPS = 24;
+const DUST = 30;
+const SHAKE_MAX = 16; // world units at trauma = 1
+const TRAUMA_DECAY = 1.5; // per second, linear
+
+interface Popup {
+  active: boolean;
+  x: number;
+  y: number;
+  text: string;
+  life: number;
+  max: number;
+  size: number;
+  color: string;
+  big: boolean;
+}
+
+export interface HudInfo {
+  best: number;
+  levelLabel: string;
+  bestLabel: string;
+  hint: string;
+}
+
+export interface AimState {
+  active: boolean;
+  dx: number;
+  dy: number;
+}
+
+export type Mode = 'title' | 'play' | 'over';
+
+export class Renderer {
+  readonly ctx: CanvasRenderingContext2D;
+  /** device px per world unit */
+  scale = 1;
+  ox = 0;
+  oy = 0;
+  dpr = 1;
+  readonly particles = new ParticlePool();
+
+  private glowWhite!: Sprite;
+  private glowType: Sprite[] = [];
+  private glowSpec: Sprite[] = [];
+  private glowBlue!: Sprite;
+  private glowViolet!: Sprite;
+  private glowRed!: Sprite;
+  private logo!: Sprite;
+  private grain: CanvasPattern | null = null;
+  private blocks!: BlockSprites;
+
+  private trauma = 0;
+  private zoom = 1;
+  private shx = 0;
+  private shy = 0;
+  private time = 0;
+  private flashA = 0;
+  private readonly popups: Popup[] = [];
+  private readonly dust = new Float32Array(DUST * 4);
+  private readonly ray: Ray = { x: 0, y: 0, dx: 0, dy: 0 };
+  private readonly ray2: Ray = { x: 0, y: 0, dx: 0, dy: 0 };
+  private digitW = 40;
+  /** blocks hidden after the game-over shatter */
+  hideBlocks = false;
+  displayScore = 0;
+  levelPulse = 0;
+  private insets = { t: 0, r: 0, b: 0, l: 0 };
+
+  constructor(readonly canvas: HTMLCanvasElement) {
+    this.ctx = canvas.getContext('2d', { alpha: false })!;
+    this.glowWhite = bakeGlow(128);
+    for (let t = 0; t <= BlockType.Prism; t++) this.glowType.push(bakeGlow(128, TYPE_RGB[t as BlockType]));
+    for (const hex of SPECTRUM) {
+      const n = parseInt(hex.slice(1), 16);
+      this.glowSpec.push(bakeGlow(128, [(n >> 16) & 255, (n >> 8) & 255, n & 255]));
+    }
+    this.glowBlue = bakeGlow(256, [40, 110, 255]);
+    this.glowViolet = bakeGlow(256, [140, 60, 255]);
+    this.glowRed = bakeGlow(128, [255, 50, 90]);
+    this.logo = bakeLogoPrism(512);
+    this.grain = bakeGrain();
+    for (let i = 0; i < MAX_POPUPS; i++) {
+      this.popups.push({ active: false, x: 0, y: 0, text: '', life: 0, max: 1, size: 30, color: INK, big: false });
+    }
+    for (let i = 0; i < DUST; i++) {
+      this.dust[i * 4] = Math.random() * WORLD_W;
+      this.dust[i * 4 + 1] = Math.random() * WORLD_H;
+      this.dust[i * 4 + 2] = 4 + Math.random() * 10; // speed
+      this.dust[i * 4 + 3] = 0.3 + Math.random() * 0.7; // brightness
+    }
+    this.resize();
+  }
+
+  setInsets(t: number, r: number, b: number, l: number): void {
+    this.insets = { t, r, b, l };
+    this.resize();
+  }
+
+  resize(): void {
+    this.dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = window.innerWidth, h = window.innerHeight;
+    this.canvas.width = Math.round(w * this.dpr);
+    this.canvas.height = Math.round(h * this.dpr);
+    this.canvas.style.width = `${w}px`;
+    this.canvas.style.height = `${h}px`;
+    const { t, r, b, l } = this.insets;
+    const aw = (w - l - r) * this.dpr, ah = (h - t - b) * this.dpr;
+    this.scale = Math.min(aw / WORLD_W, ah / WORLD_H);
+    this.ox = l * this.dpr + (aw - WORLD_W * this.scale) / 2;
+    this.oy = t * this.dpr + (ah - WORLD_H * this.scale) / 2;
+    this.blocks = bakeBlocks(BLOCK_SIZE, this.scale);
+    this.ctx.font = SCORE_FONT;
+    this.digitW = this.ctx.measureText('0').width;
+  }
+
+  /** client (CSS px) → world */
+  toWorld(cx: number, cy: number, out: { x: number; y: number }): void {
+    out.x = (cx * this.dpr - this.ox) / this.scale;
+    out.y = (cy * this.dpr - this.oy) / this.scale;
+  }
+
+  /** world → client CSS px (for positioning DOM over the board) */
+  toClient(wx: number, wy: number, out: { x: number; y: number }): void {
+    out.x = (wx * this.scale + this.ox) / this.dpr;
+    out.y = (wy * this.scale + this.oy) / this.dpr;
+  }
+
+  // ───────────────────────────── effects API ─────────────────────────────
+
+  addTrauma(t: number): void {
+    this.trauma = Math.min(1, this.trauma + t);
+  }
+
+  punch(): void {
+    this.zoom = 1.02;
+  }
+
+  flash(a: number): void {
+    this.flashA = Math.max(this.flashA, a);
+  }
+
+  popup(x: number, y: number, text: string, color: string, size: number, life: number, big = false): void {
+    for (const p of this.popups) {
+      if (p.active) continue;
+      p.active = true;
+      p.x = x; p.y = y; p.text = text; p.color = color; p.size = size; p.life = life; p.max = life; p.big = big;
+      return;
+    }
+  }
+
+  burst(x: number, y: number, type: BlockType, intensity: number): void {
+    const P = this.particles;
+    const color = TYPE_CSS[type];
+    const n = 8 + Math.floor(Math.random() * 7); // 8–14 shards
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * TAU;
+      const sp = 260 + Math.random() * 520 * intensity;
+      const col = type === BlockType.Prism ? SPECTRUM[i % SPECTRUM.length]! : color;
+      P.spawn(PK.Shard, x + (Math.random() - 0.5) * 50, y + (Math.random() - 0.5) * 50,
+        Math.cos(a) * sp, Math.sin(a) * sp - 260, 0.55 + Math.random() * 0.45, 7 + Math.random() * 10, col);
+    }
+    for (let i = 0; i < 6; i++) {
+      const a = Math.random() * TAU, sp = 120 + Math.random() * 380;
+      P.spawn(PK.Spark, x, y, Math.cos(a) * sp, Math.sin(a) * sp, 0.3 + Math.random() * 0.3, 26 + Math.random() * 20, color, type);
+    }
+    P.spawn(PK.Ring, x, y, 0, 0, 0.35, 140 * intensity, color);
+    const rays = 3 + Math.floor(Math.random() * 2);
+    for (let i = 0; i < rays; i++) {
+      const p = P.spawn(PK.Ray, x, y, 0, 0, 0.28, 240 + Math.random() * 160, color);
+      if (p) p.rot = Math.random() * TAU;
+    }
+  }
+
+  sparks(x: number, y: number, type: BlockType, n: number): void {
+    const color = TYPE_CSS[type];
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * TAU, sp = 80 + Math.random() * 260;
+      this.particles.spawn(PK.Spark, x, y, Math.cos(a) * sp, Math.sin(a) * sp, 0.18 + Math.random() * 0.18, 16 + Math.random() * 12, color, type);
+    }
+  }
+
+  ring(x: number, y: number, size: number, color: string, life = 0.4): void {
+    this.particles.spawn(PK.Ring, x, y, 0, 0, life, size, color);
+  }
+
+  prismFlare(x: number, y: number): void {
+    for (let i = 0; i < SPECTRUM.length; i++) {
+      const a = -Math.PI / 2 + (i - 3) * 0.22;
+      const p = this.particles.spawn(PK.Ray, x, y, 0, 0, 0.22, 120, SPECTRUM[i]!);
+      if (p) p.rot = a;
+    }
+  }
+
+  /** Game over: every block bursts into shards, staggered by row. */
+  shatterAll(game: Game): void {
+    for (let r = 0; r < GRID_ROWS; r++) {
+      for (let c = 0; c < COLS; c++) {
+        const b = game.cell(r, c);
+        if (!b.alive) continue;
+        const x = c * CELL + CELL / 2, y = BOARD_Y + r * CELL + CELL / 2;
+        const color = TYPE_CSS[b.type];
+        for (let i = 0; i < 6; i++) {
+          const a = Math.random() * TAU, sp = 200 + Math.random() * 700;
+          this.particles.spawn(PK.Shard, x + (Math.random() - 0.5) * 70, y + (Math.random() - 0.5) * 70,
+            Math.cos(a) * sp, Math.sin(a) * sp - 400, 0.9 + Math.random() * 0.8, 8 + Math.random() * 12, color);
+        }
+      }
+    }
+    this.hideBlocks = true;
+  }
+
+  // ───────────────────────────── frame ─────────────────────────────
+
+  update(dt: number): void {
+    this.time += dt;
+    this.trauma = Math.max(0, this.trauma - TRAUMA_DECAY * dt);
+    const s = this.trauma * this.trauma * SHAKE_MAX;
+    const t = this.time;
+    this.shx = s * (Math.sin(t * 61.3) * 0.6 + Math.sin(t * 23.7 + 1.3) * 0.4);
+    this.shy = s * (Math.sin(t * 53.9 + 2.1) * 0.6 + Math.sin(t * 31.1 + 0.7) * 0.4);
+    this.zoom += (1 - this.zoom) * Math.min(1, dt * 9);
+    this.flashA = Math.max(0, this.flashA - dt * 6);
+    this.levelPulse = Math.max(0, this.levelPulse - dt);
+    this.particles.update(dt);
+    for (const p of this.popups) {
+      if (!p.active) continue;
+      p.life -= dt;
+      p.y -= (p.big ? 20 : 70) * dt;
+      if (p.life <= 0) p.active = false;
+    }
+    for (let i = 0; i < DUST; i++) {
+      const k = i * 4;
+      this.dust[k + 1]! -= this.dust[k + 2]! * dt;
+      this.dust[k]! += Math.sin(t * 0.3 + i) * 3 * dt;
+      if (this.dust[k + 1]! < -10) this.dust[k + 1] = WORLD_H + 10;
+    }
+  }
+
+  private worldTransform(shake: boolean): void {
+    const z = shake ? this.zoom : 1;
+    const s = this.scale * z;
+    const sx = shake ? this.shx : 0, sy = shake ? this.shy : 0;
+    this.ctx.setTransform(s, 0, 0, s,
+      this.ox + this.scale * (WORLD_W / 2) * (1 - z) + sx * s,
+      this.oy + this.scale * (WORLD_H / 2) * (1 - z) + sy * s);
+  }
+
+  draw(game: Game, alpha: number, mode: Mode, aim: AimState, hud: HudInfo): void {
+    const g = this.ctx;
+    this.drawBackground(mode === 'title' ? 0 : game.level);
+    this.worldTransform(true);
+    if (mode === 'title') {
+      this.drawTitlePrism();
+    } else {
+      this.drawFrame(game);
+      if (!this.hideBlocks) this.drawBlocks(game);
+      if (mode === 'play' && aim.active && game.canFire()) this.drawAim(game, aim);
+      this.drawBalls(game, alpha);
+      this.drawLauncher(game, mode);
+    }
+    this.drawParticles();
+    this.drawPopups();
+    if (mode !== 'title') {
+      this.worldTransform(false);
+      this.drawHud(game, hud);
+    }
+    if (this.flashA > 0.01) {
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      g.globalCompositeOperation = 'lighter';
+      g.globalAlpha = this.flashA * 0.35;
+      g.fillStyle = '#ffffff';
+      g.fillRect(0, 0, this.canvas.width, this.canvas.height);
+      g.globalAlpha = 1;
+      g.globalCompositeOperation = 'source-over';
+    }
+  }
+
+  private drawBackground(level: number): void {
+    const g = this.ctx;
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.fillStyle = BG;
+    g.fillRect(0, 0, this.canvas.width, this.canvas.height);
+    const w = this.canvas.width, h = this.canvas.height, t = this.time;
+    // slow gradient shift: two huge tinted glows drifting
+    g.globalCompositeOperation = 'lighter';
+    const big = Math.max(w, h) * 1.3;
+    g.globalAlpha = 0.22;
+    g.drawImage(this.glowBlue, w * (0.25 + 0.2 * Math.sin(t * 0.07)) - big / 2, h * (0.2 + 0.1 * Math.cos(t * 0.05)) - big / 2, big, big);
+    g.globalAlpha = 0.16 + Math.min(0.12, level * 0.01);
+    g.drawImage(this.glowViolet, w * (0.8 + 0.15 * Math.cos(t * 0.06)) - big / 2, h * (0.85 + 0.1 * Math.sin(t * 0.045)) - big / 2, big, big);
+    // dust
+    this.worldTransform(false);
+    for (let i = 0; i < DUST; i++) {
+      const k = i * 4;
+      const s = 10 + this.dust[k + 3]! * 8;
+      g.globalAlpha = 0.12 + 0.18 * this.dust[k + 3]! * (0.6 + 0.4 * Math.sin(t * 1.3 + i));
+      g.drawImage(this.glowWhite, this.dust[k]! - s / 2, this.dust[k + 1]! - s / 2, s, s);
+    }
+    g.globalCompositeOperation = 'source-over';
+    // film grain
+    if (this.grain) {
+      g.setTransform(1, 0, 0, 1, (Math.random() * 160) | 0, (Math.random() * 160) | 0);
+      g.globalAlpha = 0.035;
+      g.fillStyle = this.grain;
+      g.fillRect(-160, -160, w + 160, h + 160);
+    }
+    g.globalAlpha = 1;
+  }
+
+  private drawTitlePrism(): void {
+    const g = this.ctx;
+    const t = this.time;
+    const cx = WORLD_W / 2, cy = 470;
+    g.globalCompositeOperation = 'lighter';
+    // light beams fanning out of the prism
+    for (let i = 0; i < SPECTRUM.length; i++) {
+      const a = 0.25 + (i - 3) * 0.06 + Math.sin(t * 0.6) * 0.04;
+      g.save();
+      g.translate(cx + 40, cy + 10);
+      g.rotate(a);
+      g.globalAlpha = 0.16;
+      g.drawImage(this.glowSpec[i]!, 0, -12, 520, 24);
+      g.restore();
+    }
+    g.globalAlpha = 0.5;
+    g.drawImage(this.glowWhite, -420, cy - 40, 560, 50);
+    g.globalAlpha = 0.6 + 0.1 * Math.sin(t * 2);
+    g.drawImage(this.glowBlue, cx - 260, cy - 260, 520, 520);
+    g.globalCompositeOperation = 'source-over';
+    g.globalAlpha = 1;
+    g.save();
+    g.translate(cx, cy);
+    g.rotate(Math.sin(t * 0.5) * 0.18 + t * 0.12);
+    const sx = 0.75 + 0.25 * Math.cos(t * 0.8);
+    g.scale(sx, 1);
+    g.drawImage(this.logo, -230, -230, 460, 460);
+    g.restore();
+  }
+
+  private drawFrame(game: Game): void {
+    const g = this.ctx;
+    g.globalCompositeOperation = 'lighter';
+    g.strokeStyle = 'rgba(90,140,255,0.22)';
+    g.lineWidth = 2;
+    g.beginPath();
+    g.moveTo(1, FLOOR_Y);
+    g.lineTo(1, TOP_Y);
+    g.lineTo(WORLD_W - 1, TOP_Y);
+    g.lineTo(WORLD_W - 1, FLOOR_Y);
+    g.stroke();
+    // danger line: pulses red as the stack approaches
+    const low = game.lowestRow();
+    const near = low >= SAFE_ROWS - 2 ? 1 : low >= SAFE_ROWS - 3 ? 0.4 : 0;
+    const pulse = near > 0 ? near * (0.55 + 0.45 * Math.sin(this.time * 9)) : 0;
+    g.strokeStyle = DANGER;
+    g.globalAlpha = 0.25 + pulse * 0.6;
+    g.lineWidth = 3;
+    g.setLineDash([14, 12]);
+    g.lineDashOffset = -this.time * 30;
+    g.beginPath();
+    g.moveTo(0, DANGER_Y);
+    g.lineTo(WORLD_W, DANGER_Y);
+    g.stroke();
+    g.setLineDash([]);
+    if (pulse > 0) {
+      g.globalAlpha = pulse * 0.5;
+      g.drawImage(this.glowRed, -100, DANGER_Y - 60, WORLD_W + 200, 120);
+    }
+    g.globalAlpha = 1;
+    g.globalCompositeOperation = 'source-over';
+    // floor line
+    g.fillStyle = 'rgba(120,170,255,0.18)';
+    g.fillRect(0, FLOOR_Y, WORLD_W, 2);
+  }
+
+  private drawBlocks(game: Game): void {
+    const g = this.ctx;
+    const bs = this.blocks;
+    const k = 1 / this.scale; // sprite px → world
+    const off = game.descendT > 0 ? -CELL * easeOutBack(game.descendT) : 0;
+    const spriteW = (BLOCK_SIZE * this.scale + bs.pad * 2) * k;
+    const padW = bs.pad * k;
+    g.font = `800 34px ${FONT}`;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    for (let r = 0; r < GRID_ROWS; r++) {
+      for (let c = 0; c < COLS; c++) {
+        const b = game.cell(r, c);
+        if (!b.alive) continue;
+        const x = blockLeft(c), y = blockTop(r) + off;
+        let spr = bs.normal[b.type]!;
+        if (b.type === BlockType.Tough && b.hp * 2 <= b.maxHp) spr = bs.cracked;
+        let sc = 1;
+        if (b.flash > 0) sc = 1 + b.flash * 0.6;
+        if (b.fuse >= 0) sc = 1 + 0.08 * Math.sin(this.time * 60);
+        if (b.type === BlockType.Prism) sc *= 1 + 0.03 * Math.sin(this.time * 4 + c);
+        if (sc !== 1) {
+          const cx = x + BLOCK_SIZE / 2, cy = y + BLOCK_SIZE / 2;
+          const w = spriteW * sc;
+          g.drawImage(spr, cx - w / 2, cy - w / 2, w, w);
+        } else {
+          g.drawImage(spr, x - padW, y - padW, spriteW, spriteW);
+        }
+        if (b.maxHp > 1) {
+          g.fillStyle = INK;
+          g.fillText(String(b.hp), x + BLOCK_SIZE / 2, y + BLOCK_SIZE / 2 + 2);
+        }
+        if (b.flash > 0) {
+          // 1-frame-ish white flash on hit
+          g.globalCompositeOperation = 'lighter';
+          g.globalAlpha = Math.min(1, b.flash * 9);
+          g.drawImage(bs.white, x - padW, y - padW, spriteW, spriteW);
+          g.globalAlpha = 1;
+          g.globalCompositeOperation = 'source-over';
+        }
+      }
+    }
+  }
+
+  private drawAim(game: Game, aim: AimState): void {
+    const g = this.ctx;
+    const r1 = this.ray, r2 = this.ray2;
+    const sx = LAUNCH_X, sy = LAUNCH_Y - BALL_R - 1;
+    const d1 = castRay(game, sx, sy, aim.dx, aim.dy, 2400, r1);
+    const d2 = castRay(game, r1.x, r1.y, r1.dx, r1.dy, 240, r2);
+    g.globalCompositeOperation = 'lighter';
+    g.fillStyle = '#bfefff';
+    const step = 26;
+    const phase = (this.time * 90) % step;
+    for (let d = phase; d < d1; d += step) {
+      g.globalAlpha = 0.85 - (d / d1) * 0.35;
+      g.beginPath();
+      g.arc(sx + aim.dx * d, sy + aim.dy * d, 4.2, 0, TAU);
+      g.fill();
+    }
+    for (let d = step - ((d1 - phase) % step); d < d2; d += step) {
+      g.globalAlpha = 0.5 * (1 - d / 240);
+      g.beginPath();
+      g.arc(r1.x + r1.dx * d, r1.y + r1.dy * d, 3.4, 0, TAU);
+      g.fill();
+    }
+    // ghost ball at first contact
+    g.globalAlpha = 0.5;
+    g.drawImage(this.glowWhite, r1.x - 30, r1.y - 30, 60, 60);
+    g.globalAlpha = 0.8;
+    g.strokeStyle = '#bfefff';
+    g.lineWidth = 2;
+    g.beginPath();
+    g.arc(r1.x, r1.y, BALL_R, 0, TAU);
+    g.stroke();
+    g.globalAlpha = 1;
+    g.globalCompositeOperation = 'source-over';
+  }
+
+  private drawBalls(game: Game, alpha: number): void {
+    const g = this.ctx;
+    g.globalCompositeOperation = 'lighter';
+    g.lineCap = 'round';
+    for (const b of game.balls) {
+      if (!b.active) continue;
+      const x = b.px + (b.x - b.px) * alpha, y = b.py + (b.y - b.py) * alpha;
+      // tapered trail: oldest → newest, width and alpha grow toward the ball
+      const n = b.trailLen;
+      let lx = 0, ly = 0;
+      for (let i = 0; i < n; i++) {
+        const idx = ((b.trailHead - n + i + 8) % 8) * 2;
+        const tx = b.trail[idx]!, ty = b.trail[idx + 1]!;
+        if (i > 0) {
+          const f = i / n;
+          g.globalAlpha = 0.08 + f * 0.4;
+          g.lineWidth = BALL_R * 1.8 * f;
+          g.strokeStyle = b.temp ? '#ffd2ff' : '#9fe8ff';
+          g.beginPath();
+          g.moveTo(lx, ly);
+          g.lineTo(tx, ty);
+          g.stroke();
+        }
+        lx = tx; ly = ty;
+      }
+      g.globalAlpha = 0.9;
+      g.drawImage(b.temp ? this.glowType[BlockType.Tough]! : this.glowType[BlockType.Normal]!, x - 34, y - 34, 68, 68);
+    }
+    g.globalAlpha = 1;
+    g.globalCompositeOperation = 'source-over';
+    g.fillStyle = '#ffffff';
+    g.beginPath();
+    for (const b of game.balls) {
+      if (!b.active) continue;
+      const x = b.px + (b.x - b.px) * alpha, y = b.py + (b.y - b.py) * alpha;
+      g.moveTo(x + BALL_R, y);
+      g.arc(x, y, BALL_R, 0, TAU);
+    }
+    g.fill();
+  }
+
+  private drawLauncher(game: Game, mode: Mode): void {
+    const g = this.ctx;
+    const x = LAUNCH_X, y = LAUNCH_Y;
+    g.globalCompositeOperation = 'lighter';
+    g.globalAlpha = 0.6 + 0.2 * Math.sin(this.time * 3);
+    g.drawImage(this.glowType[BlockType.Normal]!, x - 60, y - 40, 120, 80);
+    g.globalAlpha = 1;
+    g.globalCompositeOperation = 'source-over';
+    g.strokeStyle = '#7fe6ff';
+    g.lineWidth = 3;
+    g.lineJoin = 'round';
+    g.beginPath();
+    g.moveTo(x - 26, y + 26);
+    g.lineTo(x, y + 4);
+    g.lineTo(x + 26, y + 26);
+    g.stroke();
+    if (game.phase === Phase.Aim && mode === 'play') {
+      g.fillStyle = '#fff';
+      g.beginPath();
+      g.arc(x, y - BALL_R - 1, BALL_R, 0, TAU);
+      g.fill();
+    }
+    // ball count
+    g.font = `700 30px ${FONT}`;
+    g.textAlign = 'left';
+    g.textBaseline = 'middle';
+    g.fillStyle = INK;
+    g.fillText(`×${game.ownedBalls}`, x + 40, y + 18);
+    // pressure pips: turns until the board is forced down
+    g.textAlign = 'right';
+    g.fillStyle = DIM;
+    const pips = game.pressure;
+    for (let i = 0; i < 3; i++) {
+      g.globalAlpha = i < pips ? 0.9 : 0.18;
+      g.fillStyle = i < pips ? '#9fb8ff' : '#9fb8ff';
+      g.beginPath();
+      const px = x - 50 - i * 22, py = y + 18;
+      g.moveTo(px - 7, py - 5);
+      g.lineTo(px + 7, py - 5);
+      g.lineTo(px, py + 6);
+      g.closePath();
+      g.fill();
+    }
+    g.globalAlpha = 1;
+  }
+
+  private drawParticles(): void {
+    const g = this.ctx;
+    const P = this.particles;
+    g.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < P.count; i++) {
+      const p = P.items[i]!;
+      const f = p.life / p.max;
+      switch (p.kind) {
+        case PK.Shard: {
+          g.globalAlpha = Math.min(1, f * 1.6);
+          g.fillStyle = p.color;
+          const s = p.size * (0.5 + 0.5 * f);
+          const c = Math.cos(p.rot) * s * 0.5, sn = Math.sin(p.rot) * s * 0.5;
+          g.beginPath();
+          g.moveTo(p.x + c, p.y + sn);
+          g.lineTo(p.x - sn * 0.6, p.y + c * 0.6);
+          g.lineTo(p.x - c, p.y - sn);
+          g.lineTo(p.x + sn * 0.6, p.y - c * 0.6);
+          g.closePath();
+          g.fill();
+          break;
+        }
+        case PK.Spark: {
+          g.globalAlpha = f;
+          const s = p.size * (0.4 + 0.6 * f);
+          g.drawImage(this.glowType[p.glow] ?? this.glowWhite, p.x - s / 2, p.y - s / 2, s, s);
+          break;
+        }
+        case PK.Ring: {
+          g.globalAlpha = f * 0.9;
+          g.strokeStyle = p.color;
+          g.lineWidth = 2 + 8 * f;
+          g.beginPath();
+          g.arc(p.x, p.y, p.size * (1 - f * f) + 6, 0, TAU);
+          g.stroke();
+          break;
+        }
+        case PK.Ray: {
+          g.globalAlpha = f * 0.8;
+          g.strokeStyle = p.color;
+          g.lineWidth = 6 * f + 1;
+          const L = p.size * (1.2 - f);
+          g.beginPath();
+          g.moveTo(p.x + Math.cos(p.rot) * L * 0.25, p.y + Math.sin(p.rot) * L * 0.25);
+          g.lineTo(p.x + Math.cos(p.rot) * L, p.y + Math.sin(p.rot) * L);
+          g.stroke();
+          break;
+        }
+      }
+    }
+    g.globalAlpha = 1;
+    g.globalCompositeOperation = 'source-over';
+  }
+
+  private drawPopups(): void {
+    const g = this.ctx;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    for (const p of this.popups) {
+      if (!p.active) continue;
+      const f = p.life / p.max;
+      const age = 1 - f;
+      const pop = p.big ? (age < 0.15 ? 0.6 + (age / 0.15) * 0.6 : 1.2 - Math.min(0.2, (age - 0.15) * 0.8)) : 1;
+      g.globalAlpha = Math.min(1, f * 3);
+      g.font = `800 ${Math.round(p.size * pop)}px ${FONT}`;
+      if (p.big) {
+        g.globalCompositeOperation = 'lighter';
+        g.globalAlpha *= 0.5;
+        g.drawImage(this.glowWhite, p.x - p.size * 3, p.y - p.size, p.size * 6, p.size * 2);
+        g.globalCompositeOperation = 'source-over';
+        g.globalAlpha = Math.min(1, f * 3);
+      }
+      g.fillStyle = p.color;
+      g.fillText(p.text, p.x, p.y);
+    }
+    g.globalAlpha = 1;
+  }
+
+  private drawHud(game: Game, hud: HudInfo): void {
+    const g = this.ctx;
+    // odometer score
+    this.displayScore += (game.score - this.displayScore) * 0.18;
+    if (Math.abs(game.score - this.displayScore) < 0.5) this.displayScore = game.score;
+    this.drawOdometer(this.displayScore, WORLD_W / 2, 74);
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.font = `600 22px ${FONT}`;
+    g.fillStyle = DIM;
+    g.fillText(`${hud.bestLabel} ${Math.max(hud.best, game.score)}`, WORLD_W / 2, 128);
+    // level, top-left
+    const lp = this.levelPulse;
+    g.textAlign = 'left';
+    g.font = `800 ${Math.round(30 * (1 + lp * 0.4))}px ${FONT}`;
+    g.fillStyle = lp > 0 ? '#fff275' : INK;
+    g.fillText(`${hud.levelLabel} ${game.level}`, 26, 62);
+    const prog = game.rowsCleared % ROWS_PER_LEVEL;
+    for (let i = 0; i < ROWS_PER_LEVEL; i++) {
+      g.fillStyle = i < prog ? '#40ecff' : 'rgba(160,190,255,0.2)';
+      g.fillRect(26 + i * 20, 88, 15, 5);
+    }
+    if (hud.hint) {
+      g.textAlign = 'center';
+      g.font = `600 24px ${FONT}`;
+      g.globalAlpha = 0.55 + 0.35 * Math.sin(this.time * 3);
+      g.fillStyle = INK;
+      g.fillText(hud.hint, WORLD_W / 2, FLOOR_Y - 140);
+      g.globalAlpha = 1;
+    }
+  }
+
+  /** Rolling-digit counter: each digit scrolls, higher digits roll only while lower ones wrap. */
+  private drawOdometer(value: number, cx: number, cy: number): void {
+    const g = this.ctx;
+    const v = Math.max(0, value);
+    const intV = Math.floor(v);
+    let digits = 1;
+    while (intV >= 10 ** digits && digits < 9) digits++;
+    const dw = this.digitW;
+    const h = 72;
+    const left = cx - (digits * dw) / 2;
+    g.save();
+    g.beginPath();
+    g.rect(left - 10, cy - h / 2, digits * dw + 20, h);
+    g.clip();
+    g.font = SCORE_FONT;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillStyle = INK;
+    for (let i = 0; i < digits; i++) {
+      const pw = 10 ** i;
+      const d = Math.floor(v / pw) % 10;
+      const lower = v % pw;
+      const roll = i === 0 ? v - Math.floor(v) : Math.max(0, lower - (pw - 1));
+      const x = left + (digits - 1 - i) * dw + dw / 2;
+      g.fillText(DIGITS[d]!, x, cy + 4 - roll * h);
+      if (roll > 0.01) g.fillText(DIGITS[(d + 1) % 10]!, x, cy + 4 + (1 - roll) * h);
+    }
+    g.restore();
+  }
+}
+
+const DIGITS = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
+
+function easeOutBack(t: number): number {
+  // t goes 1 → 0 while descending; offset = -CELL * f(t)
+  const u = 1 - t;
+  const c1 = 1.4, c3 = c1 + 1;
+  const e = 1 + c3 * Math.pow(u - 1, 3) + c1 * Math.pow(u - 1, 2);
+  return 1 - e;
+}

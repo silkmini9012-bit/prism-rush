@@ -1,0 +1,357 @@
+// WebAudio-only synthesis. No files. Graph: voices → sfx/music bus → master → compressor → out.
+
+const A_MINOR_PENTA = [0, 3, 5, 7, 10]; // semitone offsets
+const midiHz = (m: number): number => 440 * Math.pow(2, (m - 69) / 12);
+
+// 8-bar loop in A minor: Am | Am | F | F | C | C | G | Em  (root midi notes for the bass)
+const BASS_ROOTS = [45, 45, 41, 41, 48, 48, 43, 40];
+const CHORDS: number[][] = [
+  [57, 60, 64], [57, 60, 64], [53, 57, 60], [53, 57, 60],
+  [55, 60, 64], [55, 60, 64], [55, 59, 62], [52, 55, 59],
+];
+const BPM = 112;
+const STEP = 60 / BPM / 4; // 16th note
+
+export class Audio {
+  private ctx: AudioContext | null = null;
+  private master!: GainNode;
+  private sfx!: GainNode;
+  private music!: GainNode;
+  private noise!: AudioBuffer;
+  private layers: GainNode[] = [];
+  private layerTarget = [1, 0, 0, 0];
+  private nextStep = 0;
+  private stepIdx = 0;
+  private musicOn = true;
+  private sfxOn = true;
+  private lastHit = 0;
+  private lastWall = 0;
+  private playing = false;
+
+  setMusic(on: boolean): void {
+    this.musicOn = on;
+    if (this.ctx) this.music.gain.setTargetAtTime(on ? 0.5 : 0, this.ctx.currentTime, 0.1);
+  }
+
+  setSfx(on: boolean): void {
+    this.sfxOn = on;
+    if (this.ctx) this.sfx.gain.setTargetAtTime(on ? 0.8 : 0, this.ctx.currentTime, 0.05);
+  }
+
+  /** Must be called from a user gesture (first tap). Safe to call repeatedly. */
+  unlock(): void {
+    if (!this.ctx) {
+      const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AC) return;
+      const ctx = new AC();
+      this.ctx = ctx;
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -16;
+      comp.knee.value = 12;
+      comp.ratio.value = 4;
+      comp.attack.value = 0.003;
+      comp.release.value = 0.2;
+      comp.connect(ctx.destination);
+      this.master = ctx.createGain();
+      this.master.gain.value = 0.9;
+      this.master.connect(comp);
+      this.sfx = ctx.createGain();
+      this.sfx.gain.value = this.sfxOn ? 0.8 : 0;
+      this.sfx.connect(this.master);
+      this.music = ctx.createGain();
+      this.music.gain.value = this.musicOn ? 0.5 : 0;
+      this.music.connect(this.master);
+      for (let i = 0; i < 4; i++) {
+        const gnode = ctx.createGain();
+        gnode.gain.value = this.layerTarget[i]!;
+        gnode.connect(this.music);
+        this.layers.push(gnode);
+      }
+      const len = ctx.sampleRate;
+      this.noise = ctx.createBuffer(1, len, ctx.sampleRate);
+      const d = this.noise.getChannelData(0);
+      for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    }
+    if (this.ctx.state === 'suspended') void this.ctx.resume();
+  }
+
+  suspend(): void {
+    if (this.ctx && this.ctx.state === 'running') void this.ctx.suspend();
+  }
+
+  resume(): void {
+    if (this.ctx && this.ctx.state === 'suspended') void this.ctx.resume();
+  }
+
+  // ───────────────────────── music ─────────────────────────
+
+  startMusic(): void {
+    if (!this.ctx) return;
+    if (!this.playing) {
+      this.playing = true;
+      this.nextStep = this.ctx.currentTime + 0.05;
+      this.stepIdx = 0;
+    }
+  }
+
+  stopMusic(): void {
+    this.playing = false;
+  }
+
+  /** layer 0 bass pulse (always), 1 arpeggio, 2 hats, 3 high pad. Intensity 0..3. */
+  setIntensity(level: number, combo: number): void {
+    this.layerTarget[1] = level >= 2 || combo >= 2 ? 1 : 0;
+    this.layerTarget[2] = level >= 3 || combo >= 4 ? 1 : 0;
+    this.layerTarget[3] = level >= 5 || combo >= 6 ? 1 : 0;
+  }
+
+  /** Called every frame; schedules ~150ms ahead using oscillators only. */
+  tick(): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.playing || ctx.state !== 'running') return;
+    for (let i = 0; i < 4; i++) this.layers[i]!.gain.setTargetAtTime(this.layerTarget[i]!, ctx.currentTime, 0.4);
+    if (this.nextStep < ctx.currentTime - 0.2) this.nextStep = ctx.currentTime + 0.02; // after a stall
+    while (this.nextStep < ctx.currentTime + 0.15) {
+      this.scheduleStep(this.stepIdx, this.nextStep);
+      this.nextStep += STEP;
+      this.stepIdx = (this.stepIdx + 1) % (16 * 8);
+    }
+  }
+
+  private scheduleStep(i: number, t: number): void {
+    const bar = (i / 16) | 0;
+    const s = i % 16;
+    const root = BASS_ROOTS[bar]!;
+    const chord = CHORDS[bar]!;
+    // bass pulse on 8ths, octave jump on off-beats
+    if (s % 2 === 0) this.note(this.layers[0]!, 'sawtooth', midiHz(root + (s % 4 === 2 ? 12 : 0)), t, STEP * 1.6, 0.11, 600);
+    // arpeggio 16ths
+    const arp = chord[s % 3]! + 12 + (s >= 8 ? 12 : 0);
+    this.note(this.layers[1]!, 'square', midiHz(arp), t, STEP * 0.8, 0.035, 2400);
+    // hats
+    if (s % 2 === 1) this.hat(this.layers[2]!, t, s % 4 === 3 ? 0.06 : 0.03);
+    // pad: whole-bar sustained chord
+    if (s === 0) for (const n of chord) this.note(this.layers[3]!, 'triangle', midiHz(n + 12), t, STEP * 16, 0.03, 3000, 0.4);
+  }
+
+  private note(dest: GainNode, type: OscillatorType, hz: number, t: number, dur: number, vol: number, cutoff: number, attack = 0.005): void {
+    const ctx = this.ctx!;
+    const o = ctx.createOscillator();
+    const f = ctx.createBiquadFilter();
+    const gnode = ctx.createGain();
+    o.type = type;
+    o.frequency.value = hz;
+    f.type = 'lowpass';
+    f.frequency.value = cutoff;
+    gnode.gain.setValueAtTime(0, t);
+    gnode.gain.linearRampToValueAtTime(vol, t + attack);
+    gnode.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(f).connect(gnode).connect(dest);
+    o.start(t);
+    o.stop(t + dur + 0.02);
+  }
+
+  private hat(dest: GainNode, t: number, vol: number): void {
+    const ctx = this.ctx!;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noise;
+    const f = ctx.createBiquadFilter();
+    f.type = 'highpass';
+    f.frequency.value = 7000;
+    const gnode = ctx.createGain();
+    gnode.gain.setValueAtTime(vol, t);
+    gnode.gain.exponentialRampToValueAtTime(0.0001, t + 0.05);
+    src.connect(f).connect(gnode).connect(dest);
+    src.start(t, Math.random() * 0.5);
+    src.stop(t + 0.06);
+  }
+
+  // ───────────────────────── sfx ─────────────────────────
+
+  private ok(): boolean {
+    return !!this.ctx && this.sfxOn && this.ctx.state === 'running';
+  }
+
+  fire(): void {
+    if (!this.ok()) return;
+    const ctx = this.ctx!, t = ctx.currentTime;
+    const o = ctx.createOscillator();
+    const gnode = ctx.createGain();
+    o.type = 'triangle';
+    o.frequency.setValueAtTime(320, t);
+    o.frequency.exponentialRampToValueAtTime(880, t + 0.08);
+    gnode.gain.setValueAtTime(0.22, t);
+    gnode.gain.exponentialRampToValueAtTime(0.0001, t + 0.14);
+    o.connect(gnode).connect(this.sfx);
+    o.start(t);
+    o.stop(t + 0.15);
+  }
+
+  wall(): void {
+    if (!this.ok()) return;
+    const ctx = this.ctx!, t = ctx.currentTime;
+    if (t - this.lastWall < 0.03) return;
+    this.lastWall = t;
+    const o = ctx.createOscillator();
+    const gnode = ctx.createGain();
+    o.type = 'sine';
+    o.frequency.value = 1240;
+    o.detune.value = (Math.random() * 2 - 1) * 30; // ±30 cents
+    gnode.gain.setValueAtTime(0.08, t);
+    gnode.gain.exponentialRampToValueAtTime(0.0001, t + 0.05);
+    o.connect(gnode).connect(this.sfx);
+    o.start(t);
+    o.stop(t + 0.06);
+  }
+
+  hit(pitch = 0): void {
+    if (!this.ok()) return;
+    const ctx = this.ctx!, t = ctx.currentTime;
+    if (t - this.lastHit < 0.022) return;
+    this.lastHit = t;
+    const o = ctx.createOscillator();
+    const gnode = ctx.createGain();
+    o.type = 'square';
+    o.frequency.setValueAtTime(midiHz(76 + pitch), t);
+    o.frequency.exponentialRampToValueAtTime(midiHz(64 + pitch), t + 0.05);
+    gnode.gain.setValueAtTime(0.07, t);
+    gnode.gain.exponentialRampToValueAtTime(0.0001, t + 0.07);
+    o.connect(gnode).connect(this.sfx);
+    o.start(t);
+    o.stop(t + 0.08);
+  }
+
+  /** noise down-sweep + sub thump */
+  destroy(big = false): void {
+    if (!this.ok()) return;
+    const ctx = this.ctx!, t = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noise;
+    const f = ctx.createBiquadFilter();
+    f.type = 'bandpass';
+    f.Q.value = 1.2;
+    f.frequency.setValueAtTime(big ? 2600 : 5200, t);
+    f.frequency.exponentialRampToValueAtTime(big ? 120 : 300, t + (big ? 0.45 : 0.22));
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(big ? 0.5 : 0.28, t);
+    ng.gain.exponentialRampToValueAtTime(0.0001, t + (big ? 0.5 : 0.25));
+    src.connect(f).connect(ng).connect(this.sfx);
+    src.start(t, Math.random() * 0.4);
+    src.stop(t + 0.55);
+    const o = ctx.createOscillator();
+    const og = ctx.createGain();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(big ? 120 : 160, t);
+    o.frequency.exponentialRampToValueAtTime(40, t + 0.18);
+    og.gain.setValueAtTime(big ? 0.7 : 0.35, t);
+    og.gain.exponentialRampToValueAtTime(0.0001, t + (big ? 0.35 : 0.2));
+    o.connect(og).connect(this.sfx);
+    o.start(t);
+    o.stop(t + 0.4);
+  }
+
+  /** rising pentatonic step per combo */
+  combo(n: number): void {
+    if (!this.ok()) return;
+    const ctx = this.ctx!, t = ctx.currentTime;
+    const deg = Math.min(n, 12);
+    const m = 69 + 12 * Math.floor(deg / 5) + A_MINOR_PENTA[deg % 5]!;
+    const o = ctx.createOscillator();
+    const gnode = ctx.createGain();
+    o.type = 'triangle';
+    o.frequency.value = midiHz(m);
+    gnode.gain.setValueAtTime(0.0001, t);
+    gnode.gain.linearRampToValueAtTime(0.16, t + 0.01);
+    gnode.gain.exponentialRampToValueAtTime(0.0001, t + 0.25);
+    o.connect(gnode).connect(this.sfx);
+    o.start(t);
+    o.stop(t + 0.27);
+  }
+
+  prism(): void {
+    if (!this.ok()) return;
+    const ctx = this.ctx!, t = ctx.currentTime;
+    for (let i = 0; i < 2; i++) {
+      const o = ctx.createOscillator();
+      const gnode = ctx.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(midiHz(88 + i * 7), t);
+      gnode.gain.setValueAtTime(0.06, t);
+      gnode.gain.exponentialRampToValueAtTime(0.0001, t + 0.3);
+      o.connect(gnode).connect(this.sfx);
+      o.start(t + i * 0.03);
+      o.stop(t + 0.35);
+    }
+  }
+
+  levelUp(): void {
+    if (!this.ok()) return;
+    const ctx = this.ctx!, t = ctx.currentTime;
+    const notes = [69, 72, 76, 81, 84];
+    notes.forEach((m, i) => {
+      const o = ctx.createOscillator();
+      const gnode = ctx.createGain();
+      o.type = 'square';
+      o.frequency.value = midiHz(m);
+      const st = t + i * 0.07;
+      gnode.gain.setValueAtTime(0.0001, st);
+      gnode.gain.linearRampToValueAtTime(0.08, st + 0.01);
+      gnode.gain.exponentialRampToValueAtTime(0.0001, st + 0.3);
+      o.connect(gnode).connect(this.sfx);
+      o.start(st);
+      o.stop(st + 0.32);
+    });
+  }
+
+  gain(): void {
+    if (!this.ok()) return;
+    const ctx = this.ctx!, t = ctx.currentTime;
+    const o = ctx.createOscillator();
+    const gnode = ctx.createGain();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(midiHz(81), t);
+    o.frequency.setValueAtTime(midiHz(88), t + 0.06);
+    gnode.gain.setValueAtTime(0.14, t);
+    gnode.gain.exponentialRampToValueAtTime(0.0001, t + 0.22);
+    o.connect(gnode).connect(this.sfx);
+    o.start(t);
+    o.stop(t + 0.24);
+  }
+
+  gameOver(): void {
+    if (!this.ok()) return;
+    const ctx = this.ctx!, t = ctx.currentTime;
+    const notes = [76, 72, 69, 64, 57];
+    notes.forEach((m, i) => {
+      const o = ctx.createOscillator();
+      const gnode = ctx.createGain();
+      o.type = 'sawtooth';
+      const f = ctx.createBiquadFilter();
+      f.type = 'lowpass';
+      f.frequency.value = 1400;
+      o.frequency.value = midiHz(m);
+      const st = t + i * 0.16;
+      gnode.gain.setValueAtTime(0.0001, st);
+      gnode.gain.linearRampToValueAtTime(0.09, st + 0.02);
+      gnode.gain.exponentialRampToValueAtTime(0.0001, st + 0.45);
+      o.connect(f).connect(gnode).connect(this.sfx);
+      o.start(st);
+      o.stop(st + 0.5);
+    });
+    this.destroy(true);
+  }
+
+  click(): void {
+    if (!this.ok()) return;
+    const ctx = this.ctx!, t = ctx.currentTime;
+    const o = ctx.createOscillator();
+    const gnode = ctx.createGain();
+    o.type = 'sine';
+    o.frequency.value = 900;
+    gnode.gain.setValueAtTime(0.08, t);
+    gnode.gain.exponentialRampToValueAtTime(0.0001, t + 0.05);
+    o.connect(gnode).connect(this.sfx);
+    o.start(t);
+    o.stop(t + 0.06);
+  }
+}

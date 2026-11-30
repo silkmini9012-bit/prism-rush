@@ -1,0 +1,71 @@
+// Thin Capacitor abstraction. Everything degrades gracefully on the web.
+import { Capacitor } from '@capacitor/core';
+import { Haptics, ImpactStyle, NotificationType } from '@capacitor/haptics';
+import { Share } from '@capacitor/share';
+import { SplashScreen } from '@capacitor/splash-screen';
+import { StatusBar, Style } from '@capacitor/status-bar';
+
+export const isNative = Capacitor.isNativePlatform();
+
+let hapticsOn = true;
+let lastHaptic = 0;
+
+export function setHaptics(on: boolean): void {
+  hapticsOn = on;
+}
+
+export type Buzz = 'light' | 'medium' | 'heavy' | 'success';
+
+/** Throttled (≥60ms apart, except heavy) so a 30-ball volley doesn't turn into a motor drone. */
+export function buzz(kind: Buzz): void {
+  if (!hapticsOn) return;
+  const now = performance.now();
+  if (kind !== 'heavy' && now - lastHaptic < 60) return;
+  lastHaptic = now;
+  if (isNative) {
+    const p =
+      kind === 'success'
+        ? Haptics.notification({ type: NotificationType.Success })
+        : Haptics.impact({ style: kind === 'light' ? ImpactStyle.Light : kind === 'medium' ? ImpactStyle.Medium : ImpactStyle.Heavy });
+    p.catch(() => undefined);
+  } else if (typeof navigator.vibrate === 'function') {
+    try {
+      navigator.vibrate(kind === 'light' ? 8 : kind === 'medium' ? 16 : kind === 'heavy' ? 40 : [10, 40, 10]);
+    } catch {
+      /* some browsers throw without user activation */
+    }
+  }
+}
+
+export async function shareScore(title: string, text: string): Promise<'shared' | 'copied' | 'failed'> {
+  try {
+    if (isNative) {
+      await Share.share({ title, text, dialogTitle: title });
+      return 'shared';
+    }
+    if (navigator.share) {
+      await navigator.share({ title, text, url: location.href.split('?')[0] });
+      return 'shared';
+    }
+    await navigator.clipboard.writeText(`${text} ${location.href.split('?')[0]}`);
+    return 'copied';
+  } catch {
+    return 'failed';
+  }
+}
+
+export async function initPlatform(): Promise<void> {
+  if (!isNative) return;
+  try {
+    await StatusBar.setStyle({ style: Style.Dark });
+    await StatusBar.setBackgroundColor({ color: '#070b1e' });
+    await StatusBar.setOverlaysWebView({ overlay: true });
+    await StatusBar.hide();
+  } catch {
+    /* not fatal */
+  }
+}
+
+export function hideNativeSplash(): void {
+  if (isNative) SplashScreen.hide().catch(() => undefined);
+}

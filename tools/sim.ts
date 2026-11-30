@@ -1,0 +1,50 @@
+// Headless bot play for tuning (`npm run sim`). Bundled with esbuild; imports only src/core.
+import { Game, blockLeft, blockTop, BLOCK_SIZE } from '../src/core/game';
+import { LAUNCH_X, LAUNCH_Y, COLS, GRID_ROWS } from '../src/core/constants';
+import { Phase, Ev, BlockType } from '../src/core/types';
+import { mulberry32 } from '../src/core/rng';
+
+const runs = Number(process.argv[2] ?? 40);
+const AIM_SECONDS = 2.2; // human think + drag time per turn
+let totT = 0, totTurns = 0, totScore = 0, totLvl = 0, maxBalls = 0, prismSplits = 0, bombs = 0, combos = 0;
+const durations: number[] = [];
+for (let i = 0; i < runs; i++) {
+  const g = new Game();
+  g.reset(`20261130-${i}`);
+  const rnd = mulberry32(1234 + i);
+  let simT = 0;
+  let turns = 0;
+  while (g.phase !== Phase.Over && turns < 400) {
+    // pick a random target among the lowest 2 occupied rows (human-ish)
+    const low = g.lowestRow();
+    const cands: number[] = [];
+    for (let r = Math.max(0, low - 1); r <= low; r++) for (let c = 0; c < COLS; c++) if (g.cell(r, c).alive) cands.push(r * COLS + c);
+    const pick = cands[Math.floor(rnd() * cands.length)] ?? 3;
+    const r = Math.floor(pick / COLS), c = pick % COLS;
+    let tx = blockLeft(c) + BLOCK_SIZE / 2 - LAUNCH_X, ty = blockTop(r) + BLOCK_SIZE / 2 - LAUNCH_Y;
+    const a = Math.atan2(ty, tx) + (rnd() - 0.5) * 0.12;
+    if (!g.fire(Math.cos(a), Math.sin(a))) { g.step(); simT += 1 / 120; continue; }
+    turns++;
+    let guard = 0;
+    while (g.phase === Phase.Flying && guard++ < 120 * 60) {
+      g.step(); simT += 1 / 120;
+      for (let k = 0; k < g.eventCount; k++) {
+        const e = g.events[k]!;
+        if (e.type === Ev.PrismSplit) prismSplits++;
+        if (e.type === Ev.Explode) bombs++;
+        if (e.type === Ev.Combo && e.v >= 5) combos++;
+      }
+      g.eventCount = 0;
+    }
+    while (g.descendT > 0) { g.step(); simT += 1 / 120; }
+    simT += AIM_SECONDS;
+    maxBalls = Math.max(maxBalls, g.ownedBalls);
+  }
+  void GRID_ROWS; void BlockType;
+  durations.push(simT);
+  totT += simT; totTurns += turns; totScore += g.score; totLvl += g.level;
+}
+durations.sort((a, b) => a - b);
+console.log(`runs=${runs} avgDur=${(totT / runs).toFixed(0)}s median=${durations[runs >> 1]!.toFixed(0)}s p10=${durations[Math.floor(runs * 0.1)]!.toFixed(0)} p90=${durations[Math.floor(runs * 0.9)]!.toFixed(0)}`);
+console.log(`avgTurns=${(totTurns / runs).toFixed(1)} avgScore=${(totScore / runs).toFixed(0)} avgLevel=${(totLvl / runs).toFixed(1)} maxBalls=${maxBalls}`);
+console.log(`prismSplits/run=${(prismSplits / runs).toFixed(1)} explosions/run=${(bombs / runs).toFixed(1)} combo5+/run=${(combos / runs).toFixed(1)}`);
