@@ -1,0 +1,212 @@
+// Meta-progression controller: owns the save, applies the pure rules from src/core.
+import {
+  buildShareCard, dailyReward, liveProgress, Mission, missionsFor, msUntilNextUtcDay, RunStats, shieldAvailable,
+  utcDateKey, utcDay, visit, VisitResult,
+} from '../core/daily';
+import type { Game } from '../core/game';
+import {
+  buy, gameOptionsFrom, GameOptions, isThemeUnlocked, NEUTRAL_OPTIONS, shardsForRun, ThemeId, THEME_RULES,
+  totalPurchases, UnlockStats, UpgradeId,
+} from '../core/meta';
+import type { DailyRecord, SaveV2 } from '../core/save';
+import { load, save } from './storage';
+
+export type RunMode = 'normal' | 'daily' | 'practice';
+
+export const SHARE_URL = 'https://silkmini9012-bit.github.io/prism-rush/';
+
+export interface LaunchInfo {
+  streak: VisitResult;
+  /** chest amount to offer, 0 if already opened today */
+  chest: number;
+  chestDay: number;
+}
+
+export interface RunResult {
+  shards: number;
+  isBest: boolean;
+  mode: RunMode;
+  dailyKey: string;
+  card: string;
+  newThemes: ThemeId[];
+}
+
+export class Progress {
+  readonly data: SaveV2 = load();
+  /** missions for today (regenerated when the UTC day rolls over) */
+  missions: Mission[] = [];
+  private runStats: RunStats = { maxCombo: 0, prisms: 0, rows: 0, maxBalls: 0, blocks: 0, level: 1, bombs: 0, score: 0 };
+
+  constructor(private now: () => number = Date.now) {
+    this.syncMissions();
+  }
+
+  persist(): void {
+    save(this.data);
+  }
+
+  get todayKey(): string {
+    return utcDateKey(this.now());
+  }
+
+  get countdownMs(): number {
+    return msUntilNextUtcDay(this.now());
+  }
+
+  get shieldReady(): boolean {
+    return shieldAvailable(this.data.streak, utcDay(this.now()));
+  }
+
+  todayRecord(): DailyRecord | null {
+    return this.data.daily.records[this.todayKey] ?? null;
+  }
+
+  private syncMissions(): void {
+    const key = this.todayKey;
+    this.missions = missionsFor(key);
+    if (this.data.missions.dateKey !== key) this.data.missions = { dateKey: key, progress: [0, 0, 0], done: [false, false, false] };
+  }
+
+  /** First thing on boot: register the visit (streak) and report the pending chest. */
+  onLaunch(): LaunchInfo {
+    const day = utcDay(this.now());
+    const r = visit(this.data.streak, day);
+    this.data.streak = r.state;
+    this.syncMissions();
+    this.persist();
+    const chest = this.data.rewardDay === day ? 0 : dailyReward(this.data.streak.current);
+    return { streak: r.result, chest, chestDay: ((Math.max(1, this.data.streak.current) - 1) % 7) + 1 };
+  }
+
+  claimChest(): number {
+    const day = utcDay(this.now());
+    if (this.data.rewardDay === day) return 0;
+    const n = dailyReward(this.data.streak.current);
+    this.data.rewardDay = day;
+    this.addShards(n);
+    this.persist();
+    return n;
+  }
+
+  addShards(n: number): void {
+    this.data.shards += n;
+    this.data.shardsEarned += n;
+  }
+
+  // ───────────── lab ─────────────
+
+  buy(id: UpgradeId): boolean {
+    const r = buy(this.data.upgrades, this.data.shards, id);
+    if (!r) return false;
+    this.data.upgrades = r.levels;
+    this.data.shards = r.shards;
+    this.data.labPurchases++;
+    this.persist();
+    return true;
+  }
+
+  /** The daily record run uses the neutral loadout so every player faces the same board. */
+  optionsFor(mode: RunMode): GameOptions {
+    return mode === 'normal' ? gameOptionsFrom(this.data.upgrades) : { ...NEUTRAL_OPTIONS };
+  }
+
+  seedFor(mode: RunMode): string {
+    return mode === 'normal' ? `${this.todayKey}-${this.data.plays}` : this.todayKey;
+  }
+
+  /** "daily" if today's record attempt is still open, else "practice" */
+  dailyMode(): RunMode {
+    return this.todayRecord() ? 'practice' : 'daily';
+  }
+
+  // ───────────── themes ─────────────
+
+  unlockStats(): UnlockStats {
+    return {
+      bestStreak: this.data.streak.best,
+      totalDestroyed: this.data.totalDestroyed,
+      labPurchases: Math.max(this.data.labPurchases, totalPurchases(this.data.upgrades)),
+      dailyRecords: this.data.daily.count,
+    };
+  }
+
+  unlockedThemes(): ThemeId[] {
+    const s = this.unlockStats();
+    return THEME_RULES.filter((r) => isThemeUnlocked(r.id, s)).map((r) => r.id);
+  }
+
+  // ───────────── missions (live) ─────────────
+
+  beginRun(mode: RunMode): void {
+    this.syncMissions();
+    this.data.plays++;
+    if (mode === 'daily') {
+      // the attempt counts the moment it starts (no retry by quitting)
+      this.data.daily.records[this.todayKey] = { score: 0, level: 1, combo: 0, card: '' };
+      this.data.daily.count++;
+    }
+    this.persist();
+  }
+
+  private fillStats(g: Game): RunStats {
+    const r = this.runStats;
+    r.maxCombo = g.maxCombo;
+    r.prisms = g.prismsDestroyed;
+    r.rows = g.rowsCleared;
+    r.maxBalls = Math.max(g.maxOwnedBalls, g.ownedBalls);
+    r.blocks = g.destroyed;
+    r.level = g.level;
+    r.bombs = g.bombsDestroyed;
+    r.score = g.score;
+    return r;
+  }
+
+  /** Progress of mission i including the live run. */
+  missionProgress(i: number, g: Game | null): number {
+    const m = this.missions[i]!;
+    const saved = this.data.missions.progress[i] ?? 0;
+    return g ? liveProgress(m, saved, this.fillStats(g)) : Math.min(m.target, saved);
+  }
+
+  /** Call during a run; returns indexes of missions completed just now (reward already granted). */
+  checkMissions(g: Game): number[] {
+    let done: number[] | null = null;
+    for (let i = 0; i < this.missions.length; i++) {
+      if (this.data.missions.done[i]) continue;
+      if (this.missionProgress(i, g) >= this.missions[i]!.target) {
+        this.data.missions.done[i] = true;
+        this.addShards(this.missions[i]!.reward);
+        (done ??= []).push(i);
+      }
+    }
+    if (done) this.persist();
+    return done ?? EMPTY;
+  }
+
+  // ───────────── end of run ─────────────
+
+  finishRun(g: Game, mode: RunMode): RunResult {
+    const before = this.unlockedThemes();
+    for (let i = 0; i < this.missions.length; i++) this.data.missions.progress[i] = this.missionProgress(i, g);
+    this.checkMissions(g);
+    const shards = shardsForRun(g.score, g.rowsCleared, g.level, mode === 'normal' ? this.data.upgrades.shardGain : 0);
+    this.addShards(shards);
+    const isBest = g.score > this.data.best;
+    if (isBest) this.data.best = g.score;
+    this.data.totalDestroyed += g.destroyed;
+    const key = this.todayKey;
+    let card = '';
+    if (mode !== 'normal') {
+      card = buildShareCard({ dateKey: key, score: g.score, level: g.level, maxCombo: g.maxCombo, rows: g.rowHistory(12), url: SHARE_URL });
+      if (mode === 'daily') {
+        this.data.daily.records[key] = { score: g.score, level: g.level, combo: g.maxCombo, card };
+        this.data.daily.best = Math.max(this.data.daily.best, g.score);
+      }
+    }
+    this.persist();
+    const after = this.unlockedThemes();
+    return { shards, isBest, mode, dailyKey: key, card, newThemes: after.filter((x) => !before.includes(x)) };
+  }
+}
+
+const EMPTY: number[] = [];

@@ -36,9 +36,15 @@ export function levelParams(level: number): LevelParams {
  * Deterministic row pattern: the same (seed, rowNumber, level) always yields the same row,
  * which is what a daily challenge needs. Writes block types into `out` (length COLS), -1 = empty.
  */
-export function generateRow(seed: string, rowNumber: number, level: number, out: Int8Array, hpOut: Uint8Array): void {
+export function generateRow(
+  seed: string, rowNumber: number, level: number, out: Int8Array, hpOut: Uint8Array, specialBonus = 0,
+): void {
   const rng = mulberry32(hashString(seed) ^ Math.imul(rowNumber + 1, 0x9e3779b1));
-  const p = levelParams(level);
+  const base = levelParams(level);
+  // Lab "specialRate": more prisms/bombs/splits. Same seed + same bonus → same row (still deterministic).
+  const p = specialBonus > 0
+    ? { ...base, prism: base.prism + specialBonus, bomb: base.bomb + specialBonus * 0.6, split: Math.min(0.9, base.split + specialBonus * 2) }
+    : base;
   let count = 0;
   for (let c = 0; c < COLS; c++) {
     if (rng() < p.density) {

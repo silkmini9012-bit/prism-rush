@@ -37,17 +37,26 @@ export function buzz(kind: Buzz): void {
   }
 }
 
-export async function shareScore(title: string, text: string): Promise<'shared' | 'copied' | 'failed'> {
+/** native share sheet → Web Share → clipboard; the caller shows a preview modal unless 'shared'. */
+export async function shareText(title: string, text: string): Promise<'shared' | 'copied' | 'failed'> {
   try {
     if (isNative) {
       await Share.share({ title, text, dialogTitle: title });
       return 'shared';
     }
-    if (navigator.share) {
-      await navigator.share({ title, text, url: location.href.split('?')[0] });
+  } catch {
+    /* fall through */
+  }
+  try {
+    if (typeof navigator.share === 'function') {
+      await navigator.share({ title, text });
       return 'shared';
     }
-    await navigator.clipboard.writeText(`${text} ${location.href.split('?')[0]}`);
+  } catch {
+    /* cancelled / not allowed → fall through to clipboard */
+  }
+  try {
+    await navigator.clipboard.writeText(text);
     return 'copied';
   } catch {
     return 'failed';

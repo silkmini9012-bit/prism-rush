@@ -3,13 +3,22 @@ import { Game, blockLeft, blockTop, BLOCK_SIZE } from '../src/core/game';
 import { LAUNCH_X, LAUNCH_Y, COLS, GRID_ROWS } from '../src/core/constants';
 import { Phase, Ev, BlockType } from '../src/core/types';
 import { mulberry32 } from '../src/core/rng';
+import { gameOptionsFrom, emptyLevels, UPGRADES, shardsForRun } from '../src/core/meta';
+
+// `npm run sim -- 40 max` → every Lab upgrade maxed (revive excluded: the bot never takes it)
+// `npm run sim -- 40 damage` → only that upgrade maxed
+const arg = process.argv[3];
+const lv = emptyLevels();
+for (const u of UPGRADES) if (u.id !== 'revive' && (arg === 'max' || arg === u.id)) lv[u.id] = u.costs.length;
+const loadout = gameOptionsFrom(lv);
+let totShards = 0;
 
 const runs = Number(process.argv[2] ?? 40);
 const AIM_SECONDS = 2.2; // human think + drag time per turn
 let totT = 0, totTurns = 0, totScore = 0, totLvl = 0, maxBalls = 0, prismSplits = 0, bombs = 0, combos = 0;
 const durations: number[] = [];
 for (let i = 0; i < runs; i++) {
-  const g = new Game();
+  const g = new Game(loadout);
   g.reset(`20261130-${i}`);
   const rnd = mulberry32(1234 + i);
   let simT = 0;
@@ -42,9 +51,11 @@ for (let i = 0; i < runs; i++) {
   }
   void GRID_ROWS; void BlockType;
   durations.push(simT);
+  totShards += shardsForRun(g.score, g.rowsCleared, g.level);
   totT += simT; totTurns += turns; totScore += g.score; totLvl += g.level;
 }
 durations.sort((a, b) => a - b);
 console.log(`runs=${runs} avgDur=${(totT / runs).toFixed(0)}s median=${durations[runs >> 1]!.toFixed(0)}s p10=${durations[Math.floor(runs * 0.1)]!.toFixed(0)} p90=${durations[Math.floor(runs * 0.9)]!.toFixed(0)}`);
 console.log(`avgTurns=${(totTurns / runs).toFixed(1)} avgScore=${(totScore / runs).toFixed(0)} avgLevel=${(totLvl / runs).toFixed(1)} maxBalls=${maxBalls}`);
+console.log(`shards/run=${(totShards / runs).toFixed(0)}`);
 console.log(`prismSplits/run=${(prismSplits / runs).toFixed(1)} explosions/run=${(bombs / runs).toFixed(1)} combo5+/run=${(combos / runs).toFixed(1)}`);

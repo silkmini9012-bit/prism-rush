@@ -1,5 +1,10 @@
-import { t } from './i18n';
+import { t, StrKey } from './i18n';
 import type { Settings } from './storage';
+import type { Mission } from '../core/daily';
+import type { ThemeId, UpgradeId, UpgradeLevels } from '../core/meta';
+import { COMBO_WINDOW_STEP, DAMAGE_THRESHOLDS, maxLevel, SHARD_GAIN_STEP, SPECIAL_RATE_STEP, THEME_RULES, UPGRADES } from '../core/meta';
+import { COMBO_WINDOW } from '../core/constants';
+import { THEMES } from '../render/themes';
 
 // DOM overlays for menus (crisp text, real buttons, ≥48px targets). The board + HUD are canvas.
 
@@ -10,20 +15,54 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: s
   return e;
 }
 
-function button(cls: string, label: string, onClick: () => void): HTMLButtonElement {
+function button(cls: string, label: string, onClick: (ev: MouseEvent) => void): HTMLButtonElement {
   const b = el('button', `btn ${cls}`, label);
   b.type = 'button';
   b.addEventListener('click', (e) => {
     e.stopPropagation();
-    onClick();
+    if (!b.disabled) onClick(e);
   });
   // keep taps on buttons from reaching the canvas aim handler
   b.addEventListener('pointerdown', (e) => e.stopPropagation());
   return b;
 }
 
+const fmt = (n: number): string => n.toLocaleString();
+
+export interface MissionView {
+  mission: Mission;
+  progress: number;
+  done: boolean;
+}
+
+export interface TitleView {
+  shards: number;
+  streak: number;
+  shield: boolean;
+  best: number;
+  plays: number;
+  destroyed: number;
+  dailyKey: string;
+  dailyRecord: number | null;
+  dailyBest: number;
+  countdown: string;
+  missions: MissionView[];
+}
+
+export interface LabView {
+  shards: number;
+  levels: UpgradeLevels;
+}
+
+export interface ThemeView {
+  current: ThemeId;
+  unlocked: ThemeId[];
+  stats: Record<string, number>;
+}
+
 export interface UiCallbacks {
   onPlay(): void;
+  onDaily(): void;
   onPause(): void;
   onResume(): void;
   onRestart(): void;
@@ -31,28 +70,72 @@ export interface UiCallbacks {
   onShare(): void;
   onSettingsChange(s: Settings): void;
   onClick(): void;
+  onBuy(id: UpgradeId, ev: MouseEvent): void;
+  onClaimChest(ev: MouseEvent): void;
+  onRevive(yes: boolean): void;
+  onOpenLab(): void;
+}
+
+export function missionText(m: Mission): string {
+  return t(`m_${m.kind}` as StrKey, { n: fmt(m.target) });
+}
+
+function upgradeFx(id: UpgradeId, lv: number): string {
+  switch (id) {
+    case 'startBalls': return t('u_startBalls_fx', { n: 1 + lv });
+    case 'damage': return lv === 0 ? t('u_damage_off') : t('u_damage_fx', { lv: DAMAGE_THRESHOLDS.slice(0, lv).join('·'), n: lv });
+    case 'comboWindow': return t('u_comboWindow_fx', { s: (COMBO_WINDOW + lv * COMBO_WINDOW_STEP).toFixed(2) });
+    case 'specialRate': return t('u_specialRate_fx', { p: Math.round(lv * SPECIAL_RATE_STEP * 100) });
+    case 'shardGain': return t('u_shardGain_fx', { p: Math.round(lv * SHARD_GAIN_STEP * 100) });
+    case 'revive': return lv > 0 ? t('u_revive_fx') : t('u_revive_off');
+  }
 }
 
 export class Screens {
   readonly root: HTMLElement;
   private splash: HTMLElement;
   private title: HTMLElement;
+  private chips: HTMLElement;
+  private dailyCard: HTMLElement;
+  private missionsBox: HTMLElement;
   private titleBest: HTMLElement;
   private titleStats: HTMLElement;
   private pauseBtn: HTMLButtonElement;
   private pause: HTMLElement;
   private over: HTMLElement;
+  private overTitle: HTMLElement;
   private overScore: HTMLElement;
   private overBadge: HTMLElement;
   private overStats: HTMLElement;
   private overBest: HTMLElement;
+  private overShards: HTMLElement;
+  private overNote: HTMLElement;
   private settings: HTMLElement;
   private settingsBody: HTMLElement;
+  private lab: HTMLElement;
+  private labBody: HTMLElement;
+  private labShards: HTMLElement;
+  private chest: HTMLElement;
+  private chestAmount: HTMLElement;
+  private chestDay: HTMLElement;
+  private reviveEl: HTMLElement;
+  private shareEl: HTMLElement;
+  private sharePre: HTMLPreElement;
+  private shareStatus: HTMLElement;
+  private sideL: HTMLElement;
+  private sideR: HTMLElement;
   private toastEl: HTMLElement;
   private countRaf = 0;
   private toastTimer = 0;
+  private labView: (() => LabView) | null = null;
 
-  constructor(root: HTMLElement, private cb: UiCallbacks, private getSettings: () => Settings, version: string) {
+  constructor(
+    root: HTMLElement,
+    private cb: UiCallbacks,
+    private getSettings: () => Settings,
+    private getThemes: () => ThemeView,
+    version: string,
+  ) {
     this.root = root;
 
     // splash
@@ -61,23 +144,27 @@ export class Screens {
     sl.append(el('div', 'splash-tri'), el('div', 'splash-word', 'PRISM RUSH'));
     this.splash.append(sl);
 
-    // title
+    // title hub
     this.title = el('div', 'screen title hidden');
+    this.chips = el('div', 'chips');
     const logo = el('h1', 'logo');
     logo.append(el('span', 'logo-a', 'PRISM'), el('span', 'logo-b', 'RUSH'));
     this.titleBest = el('div', 'title-best');
-    const tap = el('div', 'tap', t('tapToPlay'));
+    this.dailyCard = el('div', 'daily-card');
+    this.missionsBox = el('div', 'missions');
+    const actions = el('div', 'actions');
+    const play = button('primary play-btn', t('tapToPlay'), () => cb.onPlay());
+    play.dataset.testid = 'play';
+    const labBtn = button('lab-btn', t('lab'), () => { cb.onClick(); cb.onOpenLab(); });
+    labBtn.dataset.testid = 'lab';
+    actions.append(play, labBtn);
     this.titleStats = el('div', 'title-stats');
-    const gear = button('icon gear', '', () => {
-      cb.onClick();
-      this.openSettings();
-    });
+    const gear = button('icon gear', '', () => { cb.onClick(); this.openSettings(); });
     gear.setAttribute('aria-label', t('settings'));
     gear.innerHTML = GEAR_SVG;
     const ver = el('div', 'version', t('version', { v: version }));
-    const tag = el('div', 'tagline', t('tagline'));
-    this.title.append(logo, tag, this.titleBest, tap, this.titleStats, gear, ver);
-    this.title.addEventListener('click', () => cb.onPlay());
+    this.title.append(this.chips, logo, el('div', 'tagline', t('tagline')), this.titleBest, this.dailyCard, this.missionsBox,
+      actions, this.titleStats, gear, ver);
 
     // in-game pause button
     this.pauseBtn = button('icon pause-btn hidden', '', () => cb.onPause());
@@ -99,13 +186,18 @@ export class Screens {
     // game over
     this.over = el('div', 'screen modal over hidden');
     const oc = el('div', 'card');
+    this.overTitle = el('h2', '', t('gameOver'));
     this.overBadge = el('div', 'badge hidden', t('newBest'));
     this.overScore = el('div', 'big-score', '0');
+    this.overShards = el('div', 'over-shards');
     this.overBest = el('div', 'over-best');
     this.overStats = el('div', 'over-stats');
+    this.overNote = el('div', 'over-note');
     const row = el('div', 'row');
-    row.append(button('', t('share'), () => cb.onShare()), button('ghost', t('home'), () => cb.onHome()));
-    oc.append(el('h2', '', t('gameOver')), this.overBadge, this.overScore, this.overBest, this.overStats,
+    const shareBtn = button('', t('share'), () => cb.onShare());
+    shareBtn.dataset.testid = 'share';
+    row.append(shareBtn, button('ghost', t('home'), () => cb.onHome()));
+    oc.append(this.overTitle, this.overBadge, this.overScore, this.overShards, this.overBest, this.overStats, this.overNote,
       button('primary', t('retry'), () => cb.onRestart()), row);
     this.over.append(oc);
 
@@ -115,14 +207,54 @@ export class Screens {
     this.settingsBody = el('div', 'settings-body');
     sc.append(el('h2', '', t('settings')), this.settingsBody, button('primary', t('close'), () => { cb.onClick(); this.closeSettings(); }));
     this.settings.append(sc);
-    this.settings.addEventListener('click', (e) => e.stopPropagation());
-    this.settings.addEventListener('pointerdown', (e) => e.stopPropagation());
-    this.pause.addEventListener('pointerdown', (e) => e.stopPropagation());
-    this.over.addEventListener('pointerdown', (e) => e.stopPropagation());
+
+    // lab
+    this.lab = el('div', 'screen modal lab hidden');
+    const lc = el('div', 'card wide');
+    this.labShards = el('div', 'lab-shards');
+    this.labBody = el('div', 'lab-grid');
+    lc.append(el('h2', '', t('labTitle')), this.labShards, this.labBody, button('primary', t('close'), () => { cb.onClick(); this.closeLab(); }));
+    this.lab.append(lc);
+
+    // daily chest
+    this.chest = el('div', 'screen modal chest hidden');
+    const cc = el('div', 'card');
+    this.chestDay = el('div', 'over-best');
+    this.chestAmount = el('div', 'big-score chest-amount');
+    const claim = button('primary', t('claim'), (e) => cb.onClaimChest(e));
+    claim.dataset.testid = 'claim';
+    cc.append(el('h2', '', t('chestTitle')), el('div', 'chest-icon'), this.chestDay, this.chestAmount, claim);
+    this.chest.append(cc);
+
+    // revive
+    this.reviveEl = el('div', 'screen modal hidden');
+    const rc = el('div', 'card');
+    rc.append(el('h2', '', t('revive')), el('div', 'over-stats', t('reviveText')),
+      button('primary', t('reviveYes'), () => cb.onRevive(true)), button('ghost', t('reviveNo'), () => cb.onRevive(false)));
+    this.reviveEl.append(rc);
+
+    // share card preview
+    this.shareEl = el('div', 'screen modal share hidden');
+    const shc = el('div', 'card');
+    this.sharePre = el('pre', 'share-card');
+    this.sharePre.dataset.testid = 'share-card';
+    this.shareStatus = el('div', 'over-stats');
+    const copy = button('primary', t('copy'), () => void this.copyShare());
+    shc.append(el('h2', '', t('shareCard')), this.sharePre, this.shareStatus, copy, button('ghost', t('close'), () => this.shareEl.classList.add('hidden')));
+    this.shareEl.append(shc);
+
+    // desktop side panels (CSS shows them only on wide screens)
+    this.sideL = el('div', 'side side-l hidden');
+    this.sideR = el('div', 'side side-r hidden');
+
+    for (const m of [this.settings, this.pause, this.over, this.lab, this.chest, this.reviveEl, this.shareEl]) {
+      m.addEventListener('pointerdown', (e) => e.stopPropagation());
+      m.addEventListener('click', (e) => e.stopPropagation());
+    }
 
     this.toastEl = el('div', 'toast hidden');
-
-    root.append(this.splash, this.title, this.pauseBtn, this.pause, this.over, this.settings, this.toastEl);
+    root.append(this.splash, this.title, this.sideL, this.sideR, this.pauseBtn, this.pause, this.over, this.reviveEl,
+      this.lab, this.chest, this.shareEl, this.settings, this.toastEl);
   }
 
   hideSplash(): void {
@@ -130,20 +262,86 @@ export class Screens {
     window.setTimeout(() => this.splash.remove(), 400);
   }
 
-  showTitle(best: number, plays: number, destroyed: number): void {
-    this.titleBest.textContent = best > 0 ? `${t('best')} ${best.toLocaleString()}` : '';
-    this.titleStats.textContent = plays > 0 ? `${t('plays')} ${plays} · ${t('destroyed')} ${destroyed.toLocaleString()}` : '';
+  // ───────────── title hub ─────────────
+
+  showTitle(v: TitleView): void {
+    this.renderTitle(v);
     this.title.classList.remove('hidden');
     this.pauseBtn.classList.add('hidden');
     this.over.classList.add('hidden');
     this.pause.classList.add('hidden');
+    this.reviveEl.classList.add('hidden');
+    this.showSides(false);
   }
+
+  renderTitle(v: TitleView): void {
+    this.chips.textContent = '';
+    const shard = el('div', 'chip shard-chip', `◆ ${fmt(v.shards)}`);
+    shard.dataset.testid = 'shards';
+    const streak = el('div', 'chip', `🔥 ${t('streak', { n: v.streak })}${v.shield ? ' · 🛡' : ''}`);
+    streak.title = v.shield ? t('shield') : '';
+    this.chips.append(shard, streak);
+    this.titleBest.textContent = v.best > 0 ? `${t('best')} ${fmt(v.best)}` : '';
+
+    this.dailyCard.textContent = '';
+    const head = el('div', 'daily-head');
+    head.append(el('span', 'daily-title', t('daily')), el('span', 'daily-key', `#${v.dailyKey}`));
+    const status = el('div', 'daily-status', v.dailyRecord === null ? t('dailyNone') : t('dailyDone', { score: fmt(v.dailyRecord) }));
+    const meta = el('div', 'daily-meta', `${t('dailyLeft', { t: v.countdown })}${v.dailyBest > 0 ? ` · ${t('dailyBest', { n: fmt(v.dailyBest) })}` : ''}`);
+    meta.dataset.role = 'countdown';
+    const go = button(v.dailyRecord === null ? 'primary daily-go' : 'daily-go', v.dailyRecord === null ? t('dailyGo') : t('dailyPractice'), () => this.cb.onDaily());
+    go.dataset.testid = 'daily';
+    const txt = el('div', 'daily-text');
+    txt.append(head, status, meta);
+    this.dailyCard.append(txt, go);
+
+    this.missionsBox.textContent = '';
+    this.missionsBox.append(el('div', 'missions-title', t('missions')));
+    for (const m of v.missions) this.missionsBox.append(this.missionRow(m));
+    this.titleStats.textContent = v.plays > 0 ? `${t('plays')} ${v.plays} · ${t('destroyed')} ${fmt(v.destroyed)}` : '';
+  }
+
+  updateCountdown(text: string, best: number): void {
+    const m = this.dailyCard.querySelector('[data-role="countdown"]');
+    if (m) m.textContent = `${t('dailyLeft', { t: text })}${best > 0 ? ` · ${t('dailyBest', { n: fmt(best) })}` : ''}`;
+  }
+
+  private missionRow(m: MissionView): HTMLElement {
+    const r = el('div', `mission ${m.done ? 'done' : ''}`);
+    const label = el('div', 'mission-label');
+    label.append(el('span', '', `${m.done ? '✓ ' : ''}${missionText(m.mission)}`), el('span', 'mission-reward', `◆${m.mission.reward}`));
+    const bar = el('div', 'bar');
+    const fill = el('div', 'fill');
+    fill.style.width = `${Math.round((Math.min(m.progress, m.mission.target) / m.mission.target) * 100)}%`;
+    bar.append(fill);
+    r.append(label, bar, el('div', 'mission-num', `${fmt(Math.min(m.progress, m.mission.target))}/${fmt(m.mission.target)}`));
+    return r;
+  }
+
+  // ───────────── in game ─────────────
 
   showGame(): void {
     this.title.classList.add('hidden');
     this.over.classList.add('hidden');
     this.pause.classList.add('hidden');
+    this.reviveEl.classList.add('hidden');
     this.pauseBtn.classList.remove('hidden');
+    this.showSides(true);
+  }
+
+  private showSides(on: boolean): void {
+    this.sideL.classList.toggle('hidden', !on);
+    this.sideR.classList.toggle('hidden', !on);
+  }
+
+  /** desktop margin panels: missions on the left, run info on the right */
+  renderSides(missions: MissionView[], runLines: string[]): void {
+    this.sideL.textContent = '';
+    this.sideL.append(el('div', 'missions-title', t('missions')));
+    for (const m of missions) this.sideL.append(this.missionRow(m));
+    this.sideR.textContent = '';
+    this.sideR.append(el('div', 'missions-title', t('sideRun')));
+    for (const l of runLines) this.sideR.append(el('div', 'side-line', l));
   }
 
   showPause(show: boolean): void {
@@ -151,37 +349,127 @@ export class Screens {
     if (!show) this.closeSettings();
   }
 
-  showOver(score: number, best: number, isBest: boolean, stats: string, onCountTick: () => void): void {
+  showRevive(show: boolean): void {
+    this.reviveEl.classList.toggle('hidden', !show);
+    this.pauseBtn.classList.toggle('hidden', show);
+  }
+
+  showOver(o: { score: number; best: number; isBest: boolean; stats: string; shards: number; title: string; note: string }, onCountTick: () => void): void {
     this.pauseBtn.classList.add('hidden');
+    this.showSides(false);
     this.over.classList.remove('hidden');
-    this.overBadge.classList.toggle('hidden', !isBest);
-    this.overBest.textContent = `${t('best')} ${best.toLocaleString()}`;
-    this.overStats.textContent = stats;
+    this.overTitle.textContent = o.title;
+    this.overBadge.classList.toggle('hidden', !o.isBest);
+    this.overBest.textContent = `${t('best')} ${fmt(o.best)}`;
+    this.overStats.textContent = o.stats;
+    this.overNote.textContent = o.note;
+    this.overShards.textContent = '';
     cancelAnimationFrame(this.countRaf);
     const start = performance.now();
-    const dur = Math.min(1400, 500 + score / 40);
+    const dur = Math.min(1400, 500 + o.score / 40);
     let lastShown = -1;
     let lastBucket = -1;
     const step = (now: number): void => {
       const k = Math.min(1, (now - start) / dur);
       const e = 1 - Math.pow(1 - k, 3);
-      const v = Math.round(score * e);
+      const v = Math.round(o.score * e);
       if (v !== lastShown) {
-        this.overScore.textContent = v.toLocaleString();
-        const bucket = ((v / Math.max(1, score)) * 16) | 0; // ~16 ticks per count-up
+        this.overScore.textContent = fmt(v);
+        this.overShards.textContent = t('earned', { n: fmt(Math.round(o.shards * e)) });
+        const bucket = ((v / Math.max(1, o.score)) * 16) | 0; // ~16 ticks per count-up
         if (bucket !== lastBucket) { lastBucket = bucket; onCountTick(); }
         lastShown = v;
       }
       if (k < 1) this.countRaf = requestAnimationFrame(step);
-      else if (isBest) this.overBadge.classList.add('pop');
+      else {
+        this.overShards.textContent = t('earned', { n: fmt(o.shards) });
+        this.overShards.dataset.final = String(o.shards);
+        if (o.isBest) this.overBadge.classList.add('pop');
+      }
     };
     this.overBadge.classList.remove('pop');
+    delete this.overShards.dataset.final;
     this.countRaf = requestAnimationFrame(step);
   }
 
   hideOver(): void {
     this.over.classList.add('hidden');
   }
+
+  // ───────────── lab ─────────────
+
+  openLab(view: () => LabView): void {
+    this.labView = view;
+    this.renderLab();
+    this.lab.classList.remove('hidden');
+  }
+
+  closeLab(): void {
+    this.lab.classList.add('hidden');
+  }
+
+  renderLab(): void {
+    if (!this.labView) return;
+    const v = this.labView();
+    this.labShards.textContent = `◆ ${t('owned', { n: fmt(v.shards) })}`;
+    this.labShards.dataset.testid = 'lab-shards';
+    this.labBody.textContent = '';
+    for (const u of UPGRADES) {
+      const lv = v.levels[u.id];
+      const max = maxLevel(u.id);
+      const cost = lv < max ? u.costs[lv]! : null;
+      const card = el('div', `up-card ${cost === null ? 'maxed' : ''}`);
+      const pips = el('div', 'pips');
+      for (let i = 0; i < max; i++) pips.append(el('span', i < lv ? 'on' : ''));
+      const fx = el('div', 'up-fx', upgradeFx(u.id, lv));
+      const next = cost === null ? null : el('div', 'up-next', `→ ${upgradeFx(u.id, lv + 1)}`);
+      const btn = button(cost !== null && v.shards >= cost ? 'primary up-buy' : 'up-buy',
+        cost === null ? t('maxed') : `◆ ${fmt(cost)}`, (e) => this.cb.onBuy(u.id, e));
+      btn.disabled = cost === null || v.shards < cost;
+      btn.dataset.testid = `buy-${u.id}`;
+      card.append(el('div', 'up-name', t(`u_${u.id}` as StrKey)), pips, fx);
+      if (next) card.append(next);
+      card.append(btn);
+      this.labBody.append(card);
+    }
+  }
+
+  // ───────────── chest ─────────────
+
+  showChest(amount: number, day: number): void {
+    this.chestAmount.textContent = `◆ ${fmt(amount)}`;
+    this.chestDay.textContent = t('chestDay', { d: day });
+    this.chest.classList.remove('hidden');
+  }
+
+  hideChest(): void {
+    this.chest.classList.add('hidden');
+  }
+
+  // ───────────── share ─────────────
+
+  showShareCard(text: string, status: string): void {
+    this.sharePre.textContent = text;
+    this.shareStatus.textContent = status;
+    this.shareEl.classList.remove('hidden');
+  }
+
+  private async copyShare(): Promise<void> {
+    this.cb.onClick();
+    try {
+      await navigator.clipboard.writeText(this.sharePre.textContent ?? '');
+      this.shareStatus.textContent = t('copied');
+    } catch {
+      const r = document.createRange();
+      r.selectNodeContents(this.sharePre);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(r);
+      this.shareStatus.textContent = t('copyFail');
+    }
+  }
+
+  // ───────────── settings ─────────────
 
   openSettings(): void {
     this.renderSettings();
@@ -199,7 +487,7 @@ export class Screens {
   private renderSettings(): void {
     const s = this.getSettings();
     this.settingsBody.textContent = '';
-    const rows: [keyof Settings, string][] = [['music', t('music')], ['sfx', t('sfx')], ['haptics', t('haptics')]];
+    const rows: ['music' | 'sfx' | 'haptics', string][] = [['music', t('music')], ['sfx', t('sfx')], ['haptics', t('haptics')]];
     for (const [key, label] of rows) {
       const r = el('div', 'set-row');
       const tg = button(`toggle ${s[key] ? 'on' : ''}`, s[key] ? t('on') : t('off'), () => {
@@ -213,13 +501,39 @@ export class Screens {
       r.append(el('span', '', label), tg);
       this.settingsBody.append(r);
     }
+    // theme picker
+    const tv = this.getThemes();
+    this.settingsBody.append(el('div', 'set-label', t('theme')));
+    const grid = el('div', 'theme-grid');
+    for (const th of THEMES) {
+      const unlocked = tv.unlocked.includes(th.id);
+      const rule = THEME_RULES.find((r) => r.id === th.id)!;
+      const b = button(`theme-btn ${tv.current === th.id ? 'on' : ''} ${unlocked ? '' : 'locked'}`, '', () => {
+        this.cb.onSettingsChange({ ...this.getSettings(), theme: th.id });
+        this.cb.onClick();
+        this.renderSettings();
+      });
+      b.disabled = !unlocked;
+      b.dataset.testid = `theme-${th.id}`;
+      const sw = el('div', 'swatch');
+      sw.style.background = `linear-gradient(135deg, ${th.swatch[0]}, ${th.swatch[1]} 55%, ${th.swatch[2]})`;
+      sw.style.boxShadow = `inset 0 0 0 3px ${th.bg}`;
+      const name = el('div', 'theme-name', t(`t_${th.id}` as StrKey));
+      b.append(sw, name);
+      if (!unlocked && rule.need) {
+        const k = `lock_${rule.need.kind}` as StrKey;
+        b.append(el('div', 'theme-lock', `🔒 ${t(k, { n: rule.need.value })} (${fmt(tv.stats[rule.need.kind] ?? 0)})`));
+      }
+      grid.append(b);
+    }
+    this.settingsBody.append(grid);
   }
 
-  toast(msg: string): void {
+  toast(msg: string, ms = 1800): void {
     this.toastEl.textContent = msg;
     this.toastEl.classList.remove('hidden');
     window.clearTimeout(this.toastTimer);
-    this.toastTimer = window.setTimeout(() => this.toastEl.classList.add('hidden'), 1800);
+    this.toastTimer = window.setTimeout(() => this.toastEl.classList.add('hidden'), ms);
   }
 }
 
