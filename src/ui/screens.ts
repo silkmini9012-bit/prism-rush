@@ -15,6 +15,26 @@ export function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, t
   return e;
 }
 
+/**
+ * Screen/modal transitions (stage 4): 180 ms fade + 8 px slide in; leaving fades out 180 ms and
+ * stops taking input immediately. State is the `hidden` class, so logic never waits on animation.
+ */
+export const TRANSITION_MS = 180;
+export function show(e: HTMLElement): void {
+  if (!e.classList.contains('hidden') && !e.classList.contains('leaving')) return;
+  e.classList.remove('hidden', 'leaving');
+  e.classList.add('entering');
+  window.setTimeout(() => e.classList.remove('entering'), TRANSITION_MS);
+}
+export function hide(e: HTMLElement): void {
+  if (e.classList.contains('hidden') || e.classList.contains('leaving')) return;
+  e.classList.remove('entering');
+  e.classList.add('leaving');
+  window.setTimeout(() => {
+    if (e.classList.contains('leaving')) { e.classList.remove('leaving'); e.classList.add('hidden'); }
+  }, TRANSITION_MS);
+}
+
 export function button(cls: string, label: string, onClick: (ev: MouseEvent) => void): HTMLButtonElement {
   const b = el('button', `btn ${cls}`, label);
   b.type = 'button';
@@ -78,6 +98,7 @@ export interface UiCallbacks {
   onRevive(yes: boolean): void;
   onOpenLab(): void;
   onOpenAccount(): void;
+  onSkipTutorial(): void;
   onOpenLeaderboard(): void;
 }
 
@@ -131,6 +152,11 @@ export class Screens {
   private sideL: HTMLElement;
   private sideR: HTMLElement;
   private toastEl: HTMLElement;
+  private tutorial: HTMLElement;
+  private tutText: HTMLElement;
+  private tutStep: HTMLElement;
+  private retryBtn!: HTMLButtonElement;
+  private veil: HTMLElement;
   private countRaf = 0;
   private toastTimer = 0;
   private labView: (() => LabView) | null = null;
@@ -209,7 +235,12 @@ export class Screens {
     shareBtn.dataset.testid = 'share';
     row.append(shareBtn, button('ghost', t('home'), () => cb.onHome()));
     oc.append(this.overTitle, this.overBadge, this.overScore, this.overShards, this.overBest, this.overStats, this.overNote, this.overSubmit,
-      button('primary', t('retry'), () => cb.onRestart()), row);
+      (this.retryBtn = button('primary retry-btn', t('retry'), () => cb.onRestart())), row);
+    this.retryBtn.dataset.testid = 'retry';
+    // first game over: after 0.6 s a tap anywhere on the backdrop also restarts
+    this.over.addEventListener('click', (e) => {
+      if (e.target === this.over && this.over.classList.contains('quick-retry')) cb.onRestart();
+    });
     this.over.append(oc);
 
     // settings
@@ -251,7 +282,7 @@ export class Screens {
     this.sharePre.dataset.testid = 'share-card';
     this.shareStatus = el('div', 'over-stats');
     const copy = button('primary', t('copy'), () => void this.copyShare());
-    shc.append(el('h2', '', t('shareCard')), this.sharePre, this.shareStatus, copy, button('ghost', t('close'), () => this.shareEl.classList.add('hidden')));
+    shc.append(el('h2', '', t('shareCard')), this.sharePre, this.shareStatus, copy, button('ghost', t('close'), () => hide(this.shareEl)));
     this.shareEl.append(shc);
 
     // desktop side panels (CSS shows them only on wide screens)
@@ -264,7 +295,25 @@ export class Screens {
     }
 
     this.toastEl = el('div', 'toast hidden');
-    root.append(this.splash, this.title, this.sideL, this.sideR, this.pauseBtn, this.pause, this.over, this.reviveEl,
+
+    // FTUE tutorial card (non-blocking: taps go through to the board)
+    this.tutorial = el('div', 'tutorial hidden');
+    this.tutorial.dataset.testid = 'tutorial';
+    this.tutStep = el('span', 'tut-step');
+    this.tutText = el('span', 'tut-text');
+    this.tutText.dataset.testid = 'tut-text';
+    const skip = button('ghost tut-skip', t('tutSkip'), () => cb.onSkipTutorial());
+    skip.dataset.testid = 'tut-skip';
+    this.tutorial.append(this.tutStep, this.tutText, skip);
+
+    // "rotate to portrait" (CSS shows it on touch devices in landscape)
+    const rot = el('div', 'rotate-overlay');
+    rot.dataset.testid = 'rotate';
+    rot.append(el('div', 'rotate-icon'), el('div', 'rotate-text', t('rotate')));
+
+    // canvas mode-switch veil: 180 ms fade
+    this.veil = el('div', 'veil');
+    root.append(this.veil, this.tutorial, rot, this.splash, this.title, this.sideL, this.sideR, this.pauseBtn, this.pause, this.over, this.reviveEl,
       this.lab, this.chest, this.shareEl, this.settings, this.toastEl);
   }
 
@@ -277,11 +326,11 @@ export class Screens {
 
   showTitle(v: TitleView): void {
     this.renderTitle(v);
-    this.title.classList.remove('hidden');
+    show(this.title);
     this.pauseBtn.classList.add('hidden');
-    this.over.classList.add('hidden');
-    this.pause.classList.add('hidden');
-    this.reviveEl.classList.add('hidden');
+    hide(this.over);
+    hide(this.pause);
+    hide(this.reviveEl);
     this.showSides(false);
   }
 
@@ -344,10 +393,10 @@ export class Screens {
   // ───────────── in game ─────────────
 
   showGame(): void {
-    this.title.classList.add('hidden');
-    this.over.classList.add('hidden');
-    this.pause.classList.add('hidden');
-    this.reviveEl.classList.add('hidden');
+    hide(this.title);
+    hide(this.over);
+    hide(this.pause);
+    hide(this.reviveEl);
     this.pauseBtn.classList.remove('hidden');
     this.showSides(true);
   }
@@ -367,26 +416,28 @@ export class Screens {
     for (const l of runLines) this.sideR.append(el('div', 'side-line', l));
   }
 
-  showPause(show: boolean): void {
-    this.pause.classList.toggle('hidden', !show);
-    if (!show) this.closeSettings();
+  showPause(on: boolean): void {
+    if (on) show(this.pause); else hide(this.pause);
+    if (!on) this.closeSettings();
   }
 
-  showRevive(show: boolean): void {
-    this.reviveEl.classList.toggle('hidden', !show);
-    this.pauseBtn.classList.toggle('hidden', show);
+  showRevive(on: boolean): void {
+    if (on) show(this.reviveEl); else hide(this.reviveEl);
+    this.pauseBtn.classList.toggle('hidden', on);
   }
 
   showOver(o: { score: number; best: number; isBest: boolean; stats: string; shards: number; title: string; note: string }, onCountTick: () => void): void {
     this.pauseBtn.classList.add('hidden');
     this.showSides(false);
-    this.over.classList.remove('hidden');
+    show(this.over);
     this.overTitle.textContent = o.title;
     this.overBadge.classList.toggle('hidden', !o.isBest);
     this.overBest.textContent = `${t('best')} ${fmt(o.best)}`;
     this.overStats.textContent = o.stats;
     this.overNote.textContent = o.note;
     this.overSubmit.textContent = '';
+    this.retryBtn.classList.remove('focus-pulse');
+    this.over.classList.remove('quick-retry');
     this.overShards.textContent = '';
     cancelAnimationFrame(this.countRaf);
     const start = performance.now();
@@ -421,8 +472,39 @@ export class Screens {
     this.overSubmit.textContent = text;
   }
 
+  /** First game over: focus "Play again" 0.6 s in, so one tap / Enter restarts. */
+  focusRetry(delay = 600): void {
+    this.over.classList.remove('quick-retry');
+    window.setTimeout(() => {
+      if (this.over.classList.contains('hidden')) return;
+      this.retryBtn.focus({ preventScroll: true });
+      this.retryBtn.classList.add('focus-pulse');
+      this.over.classList.add('quick-retry');
+    }, delay);
+  }
+
+  // ───────────── tutorial ─────────────
+
+  showTutorial(step: number, text: string): void {
+    this.tutStep.textContent = t('tutStep', { n: step });
+    this.tutText.textContent = text;
+    this.tutorial.dataset.step = String(step);
+    show(this.tutorial);
+  }
+
+  hideTutorial(): void {
+    hide(this.tutorial);
+  }
+
+  /** brief veil fade for canvas-side mode switches (title ↔ board) */
+  fadeVeil(): void {
+    this.veil.classList.remove('fading');
+    void this.veil.offsetWidth; // restart the animation
+    this.veil.classList.add('fading');
+  }
+
   hideOver(): void {
-    this.over.classList.add('hidden');
+    hide(this.over);
   }
 
   // ───────────── lab ─────────────
@@ -430,11 +512,11 @@ export class Screens {
   openLab(view: () => LabView): void {
     this.labView = view;
     this.renderLab();
-    this.lab.classList.remove('hidden');
+    show(this.lab);
   }
 
   closeLab(): void {
-    this.lab.classList.add('hidden');
+    hide(this.lab);
   }
 
   /** id of the card to pulse after a purchase */
@@ -472,11 +554,11 @@ export class Screens {
   showChest(amount: number, day: number): void {
     this.chestAmount.textContent = `◆ ${fmt(amount)}`;
     this.chestDay.textContent = t('chestDay', { d: day });
-    this.chest.classList.remove('hidden');
+    show(this.chest);
   }
 
   hideChest(): void {
-    this.chest.classList.add('hidden');
+    hide(this.chest);
   }
 
   // ───────────── share ─────────────
@@ -484,7 +566,7 @@ export class Screens {
   showShareCard(text: string, status: string): void {
     this.sharePre.textContent = text;
     this.shareStatus.textContent = status;
-    this.shareEl.classList.remove('hidden');
+    show(this.shareEl);
   }
 
   private async copyShare(): Promise<void> {
@@ -506,11 +588,11 @@ export class Screens {
 
   openSettings(): void {
     this.renderSettings();
-    this.settings.classList.remove('hidden');
+    show(this.settings);
   }
 
   closeSettings(): void {
-    this.settings.classList.add('hidden');
+    hide(this.settings);
   }
 
   get settingsOpen(): boolean {
@@ -520,8 +602,7 @@ export class Screens {
   private renderSettings(): void {
     const s = this.getSettings();
     this.settingsBody.textContent = '';
-    const rows: ['music' | 'sfx' | 'haptics', string][] = [['music', t('music')], ['sfx', t('sfx')], ['haptics', t('haptics')]];
-    for (const [key, label] of rows) {
+    const toggle = (key: 'music' | 'sfx' | 'preview' | 'reduceShake', label: string): void => {
       const r = el('div', 'set-row');
       const tg = button(`toggle ${s[key] ? 'on' : ''}`, s[key] ? t('on') : t('off'), () => {
         const next = { ...this.getSettings(), [key]: !this.getSettings()[key] };
@@ -531,9 +612,33 @@ export class Screens {
       });
       tg.setAttribute('role', 'switch');
       tg.setAttribute('aria-checked', String(s[key]));
+      tg.dataset.testid = `set-${key}`;
       r.append(el('span', '', label), tg);
       this.settingsBody.append(r);
-    }
+    };
+    const segmented = <V extends string | number>(label: string, id: string, cur: V, opts: [V, string][], set: (v: V) => void): void => {
+      const r = el('div', 'set-row seg-row');
+      const seg = el('div', 'seg');
+      seg.setAttribute('role', 'radiogroup');
+      for (const [v, name] of opts) {
+        const b = button(`seg-btn ${cur === v ? 'on' : ''}`, name, () => { set(v); this.cb.onClick(); this.renderSettings(); });
+        b.setAttribute('role', 'radio');
+        b.setAttribute('aria-checked', String(cur === v));
+        b.dataset.testid = `${id}-${v}`;
+        seg.append(b);
+      }
+      r.append(el('span', '', label), seg);
+      this.settingsBody.append(r);
+    };
+    toggle('music', t('music'));
+    toggle('sfx', t('sfx'));
+    toggle('preview', t('preview'));
+    segmented(t('quality'), 'quality', s.quality, [['auto', t('q_auto')], ['high', t('q_high')], ['medium', t('q_medium')], ['low', t('q_low')]],
+      (v) => this.cb.onSettingsChange({ ...this.getSettings(), quality: v }));
+    this.settingsBody.append(el('div', 'set-label', t('accessibility')));
+    segmented(t('haptics'), 'haptics', s.haptics, [[0, t('h_0')], [1, t('h_1')], [2, t('h_2')]],
+      (v) => this.cb.onSettingsChange({ ...this.getSettings(), haptics: v }));
+    toggle('reduceShake', t('reduceShake'));
     // theme picker
     const tv = this.getThemes();
     this.settingsBody.append(el('div', 'set-label', t('theme')));

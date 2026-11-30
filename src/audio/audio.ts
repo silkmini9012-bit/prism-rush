@@ -10,6 +10,10 @@ const CHORDS: number[][] = [
   [55, 60, 64], [55, 60, 64], [55, 59, 62], [52, 55, 59],
 ];
 const BPM = 112;
+/** −8 dB */
+export const DUCK = Math.pow(10, -8 / 20);
+/** lead hook offsets (semitones over the chord root + 2 oct) by 16th step */
+const LEAD: Record<number, number> = { 2: 0, 3: 3, 6: 7, 10: 5, 11: 3, 14: 0 };
 const STEP = 60 / BPM / 4; // 16th note
 
 export class Audio {
@@ -19,7 +23,11 @@ export class Audio {
   private music!: GainNode;
   private noise!: AudioBuffer;
   private layers: GainNode[] = [];
-  private layerTarget = [1, 0, 0, 0];
+  /** 0 bass · 1 arp · 2 hats · 3 pad · 4 kick (LV4+) · 5 lead (LV7+) */
+  private layerTarget = [1, 0, 0, 0, 0, 0];
+  private musicFilter!: BiquadFilterNode;
+  private duckGain!: GainNode;
+  private ducked = false;
   private nextStep = 0;
   private stepIdx = 0;
   private musicOn = true;
@@ -60,8 +68,14 @@ export class Audio {
       this.sfx.connect(this.master);
       this.music = ctx.createGain();
       this.music.gain.value = this.musicOn ? 0.5 : 0;
-      this.music.connect(this.master);
-      for (let i = 0; i < 4; i++) {
+      // music → lowpass (game-over sweep) → duck (pause −8 dB) → master
+      this.musicFilter = ctx.createBiquadFilter();
+      this.musicFilter.type = 'lowpass';
+      this.musicFilter.frequency.value = 18000;
+      this.duckGain = ctx.createGain();
+      this.duckGain.gain.value = 1;
+      this.music.connect(this.musicFilter).connect(this.duckGain).connect(this.master);
+      for (let i = 0; i < 6; i++) {
         const gnode = ctx.createGain();
         gnode.gain.value = this.layerTarget[i]!;
         gnode.connect(this.music);
@@ -85,8 +99,32 @@ export class Audio {
 
   // ───────────────────────── music ─────────────────────────
 
+  /** Pause: duck the music by 8 dB instead of stopping it (×0.398). */
+  duck(on: boolean): void {
+    this.ducked = on;
+    if (this.ctx) this.duckGain.gain.setTargetAtTime(on ? DUCK : 1, this.ctx.currentTime, 0.06);
+  }
+
+  get isDucked(): boolean {
+    return this.ducked;
+  }
+
+  /** Game over: sweep the music lowpass down, then stop scheduling. */
+  filterDown(): void {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    this.musicFilter.frequency.cancelScheduledValues(t);
+    this.musicFilter.frequency.setValueAtTime(Math.max(400, this.musicFilter.frequency.value), t);
+    this.musicFilter.frequency.exponentialRampToValueAtTime(260, t + 1.1);
+    window.setTimeout(() => this.stopMusic(), 1200);
+  }
+
   startMusic(): void {
     if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    this.musicFilter.frequency.cancelScheduledValues(t);
+    this.musicFilter.frequency.setTargetAtTime(18000, t, 0.1);
+    this.duck(false);
     if (!this.playing) {
       this.playing = true;
       this.nextStep = this.ctx.currentTime + 0.05;
@@ -103,13 +141,20 @@ export class Audio {
     this.layerTarget[1] = level >= 2 || combo >= 2 ? 1 : 0;
     this.layerTarget[2] = level >= 3 || combo >= 4 ? 1 : 0;
     this.layerTarget[3] = level >= 5 || combo >= 6 ? 1 : 0;
+    this.layerTarget[4] = level >= 4 ? 1 : 0; // four-on-the-floor kick from LV4
+    this.layerTarget[5] = level >= 7 || combo >= 8 ? 1 : 0; // lead hook from LV7
+  }
+
+  /** active music layer flags (for tests / debug) */
+  get layerState(): number[] {
+    return this.layerTarget.slice();
   }
 
   /** Called every frame; schedules ~150ms ahead using oscillators only. */
   tick(): void {
     const ctx = this.ctx;
     if (!ctx || !this.playing || ctx.state !== 'running') return;
-    for (let i = 0; i < 4; i++) this.layers[i]!.gain.setTargetAtTime(this.layerTarget[i]!, ctx.currentTime, 0.4);
+    for (let i = 0; i < 6; i++) this.layers[i]!.gain.setTargetAtTime(this.layerTarget[i]!, ctx.currentTime, 0.4);
     if (this.nextStep < ctx.currentTime - 0.2) this.nextStep = ctx.currentTime + 0.02; // after a stall
     while (this.nextStep < ctx.currentTime + 0.15) {
       this.scheduleStep(this.stepIdx, this.nextStep);
@@ -132,6 +177,10 @@ export class Audio {
     if (s % 2 === 1) this.hat(this.layers[2]!, t, s % 4 === 3 ? 0.06 : 0.03);
     // pad: whole-bar sustained chord
     if (s === 0) for (const n of chord) this.note(this.layers[3]!, 'triangle', midiHz(n + 12), t, STEP * 16, 0.03, 3000, 0.4);
+    // kick on quarters (sine pitch drop)
+    if (s % 4 === 0) this.kick(this.layers[4]!, t);
+    // lead hook: pentatonic phrase on the off-beats of bars 2/4/6/8
+    if (bar % 2 === 1 && LEAD[s] !== undefined) this.note(this.layers[5]!, 'square', midiHz(chord[0]! + 24 + LEAD[s]!), t, STEP * 1.8, 0.03, 3200);
   }
 
   private note(dest: GainNode, type: OscillatorType, hz: number, t: number, dur: number, vol: number, cutoff: number, attack = 0.005): void {
@@ -149,6 +198,20 @@ export class Audio {
     o.connect(f).connect(gnode).connect(dest);
     o.start(t);
     o.stop(t + dur + 0.02);
+  }
+
+  private kick(dest: GainNode, t: number): void {
+    const ctx = this.ctx!;
+    const o = ctx.createOscillator();
+    const gnode = ctx.createGain();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(130, t);
+    o.frequency.exponentialRampToValueAtTime(42, t + 0.12);
+    gnode.gain.setValueAtTime(0.32, t);
+    gnode.gain.exponentialRampToValueAtTime(0.0001, t + 0.18);
+    o.connect(gnode).connect(dest);
+    o.start(t);
+    o.stop(t + 0.2);
   }
 
   private hat(dest: GainNode, t: number, vol: number): void {
@@ -204,11 +267,65 @@ export class Audio {
     o.stop(t + 0.06);
   }
 
+  /**
+   * Hit by material: 0 normal = soft glass tick, 1 tough = metallic clank (inharmonic bandpassed
+   * square pair), 4 prism = bright FM ting. Others use the normal voice.
+   */
+  hitMaterial(kind: number, pitch = 0): void {
+    if (!this.ok()) return;
+    const ctx = this.ctx!, t = ctx.currentTime;
+    if (t - this.lastHit < 0.022) return;
+    this.lastHit = t;
+    this.lastMaterial = kind;
+    if (kind === 1) {
+      const f = ctx.createBiquadFilter();
+      f.type = 'bandpass';
+      f.frequency.value = 2400;
+      f.Q.value = 6;
+      const gnode = ctx.createGain();
+      gnode.gain.setValueAtTime(0.12, t);
+      gnode.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
+      f.connect(gnode).connect(this.sfx);
+      for (const ratio of [1, 2.76]) {
+        const o = ctx.createOscillator();
+        o.type = 'square';
+        o.frequency.value = midiHz(64 + pitch) * ratio;
+        o.connect(f);
+        o.start(t);
+        o.stop(t + 0.17);
+      }
+      return;
+    }
+    if (kind === 4) {
+      const car = ctx.createOscillator(), mod = ctx.createOscillator(), mg = ctx.createGain(), gnode = ctx.createGain();
+      car.type = 'sine'; mod.type = 'sine';
+      car.frequency.value = midiHz(96 + pitch);
+      mod.frequency.value = midiHz(96 + pitch) * 2.01;
+      mg.gain.setValueAtTime(600, t);
+      mg.gain.exponentialRampToValueAtTime(1, t + 0.12);
+      gnode.gain.setValueAtTime(0.07, t);
+      gnode.gain.exponentialRampToValueAtTime(0.0001, t + 0.14);
+      mod.connect(mg).connect(car.frequency);
+      car.connect(gnode).connect(this.sfx);
+      car.start(t); mod.start(t); car.stop(t + 0.15); mod.stop(t + 0.15);
+      return;
+    }
+    this.softTick(pitch, t);
+  }
+
+  /** last material voice used (tests / debug) */
+  lastMaterial = -1;
+
   hit(pitch = 0): void {
     if (!this.ok()) return;
     const ctx = this.ctx!, t = ctx.currentTime;
     if (t - this.lastHit < 0.022) return;
     this.lastHit = t;
+    this.softTick(pitch, t);
+  }
+
+  private softTick(pitch: number, t: number): void {
+    const ctx = this.ctx!;
     const o = ctx.createOscillator();
     const gnode = ctx.createGain();
     o.type = 'square';
@@ -221,17 +338,18 @@ export class Audio {
     o.stop(t + 0.08);
   }
 
-  /** noise down-sweep + sub thump */
-  destroy(big = false): void {
+  /** noise down-sweep + sub thump; `semis` shifts the sweep/thump per block colour */
+  destroy(big = false, semis = 0): void {
     if (!this.ok()) return;
     const ctx = this.ctx!, t = ctx.currentTime;
+    const k = Math.pow(2, semis / 12);
     const src = ctx.createBufferSource();
     src.buffer = this.noise;
     const f = ctx.createBiquadFilter();
     f.type = 'bandpass';
     f.Q.value = 1.2;
-    f.frequency.setValueAtTime(big ? 2600 : 5200, t);
-    f.frequency.exponentialRampToValueAtTime(big ? 120 : 300, t + (big ? 0.45 : 0.22));
+    f.frequency.setValueAtTime((big ? 2600 : 5200) * k, t);
+    f.frequency.exponentialRampToValueAtTime((big ? 120 : 300) * k, t + (big ? 0.45 : 0.22));
     const ng = ctx.createGain();
     ng.gain.setValueAtTime(big ? 0.5 : 0.28, t);
     ng.gain.exponentialRampToValueAtTime(0.0001, t + (big ? 0.5 : 0.25));
@@ -241,7 +359,7 @@ export class Audio {
     const o = ctx.createOscillator();
     const og = ctx.createGain();
     o.type = 'sine';
-    o.frequency.setValueAtTime(big ? 120 : 160, t);
+    o.frequency.setValueAtTime((big ? 120 : 160) * k, t);
     o.frequency.exponentialRampToValueAtTime(40, t + 0.18);
     og.gain.setValueAtTime(big ? 0.7 : 0.35, t);
     og.gain.exponentialRampToValueAtTime(0.0001, t + (big ? 0.35 : 0.2));

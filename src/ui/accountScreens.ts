@@ -1,10 +1,11 @@
 // Account / profile / leaderboard modals (DOM). Talks to the Account controller only.
 import type { LbEntry, LbResult, Period } from '../core/leaderboard';
 import { totalPurchases, UPGRADES } from '../core/meta';
+import { achievementStates } from '../core/achievements';
 import { AuthError } from '../platform/auth';
 import type { Account } from './account';
 import { StrKey, t } from './i18n';
-import { button, el } from './screens';
+import { button, el, hide, show } from './screens';
 import type { Progress } from './progress';
 
 const fmt = (n: number): string => n.toLocaleString();
@@ -57,7 +58,7 @@ export class AccountScreens {
     this.lbBody = el('div', 'lb-body');
     this.lbBody.dataset.testid = 'lb-body';
     lc.append(el('h2', '', t('leaderboard')), tabs, this.lbBody, el('div', 'over-stats lb-hint', t('lbHint')),
-      button('primary', t('close'), () => { hooks.click(); this.lb.classList.add('hidden'); }));
+      button('primary', t('close'), () => { hooks.click(); hide(this.lb); }));
     this.lb.append(lc);
     for (const m of [this.modal, this.lb]) {
       m.addEventListener('pointerdown', (e) => e.stopPropagation());
@@ -71,11 +72,11 @@ export class AccountScreens {
   open(): void {
     this.confirmDelete = false;
     this.render();
-    this.modal.classList.remove('hidden');
+    show(this.modal);
   }
 
   close(): void {
-    this.modal.classList.add('hidden');
+    hide(this.modal);
   }
 
   private render(): void {
@@ -143,7 +144,25 @@ export class AccountScreens {
       const lv = d.upgrades[u.id];
       ups.append(el('span', lv > 0 ? 'on' : '', `${t(`u_${u.id}` as StrKey)} ${lv}/${u.costs.length}`));
     }
-    box.append(nickRow, stats, ups);
+    // achievements (12, derived from lifetime records)
+    const achWrap = el('div', 'ach');
+    achWrap.append(el('div', 'missions-title', t('achievements')));
+    const grid = el('div', 'ach-grid');
+    grid.dataset.testid = 'achievements';
+    for (const a of achievementStates(d)) {
+      const c = el('div', `ach-item ${a.done ? 'done' : ''}`);
+      c.title = t(`ad_${a.id}` as StrKey);
+      c.append(el('div', 'ach-icon', a.done ? '◆' : '◇'), el('div', 'ach-name', t(`a_${a.id}` as StrKey)),
+        el('div', 'ach-desc', t(`ad_${a.id}` as StrKey)));
+      const bar = el('div', 'bar');
+      const fill = el('div', 'fill');
+      fill.style.width = `${Math.round((a.value / a.target) * 100)}%`;
+      bar.append(fill);
+      c.append(bar);
+      grid.append(c);
+    }
+    achWrap.append(grid);
+    box.append(nickRow, stats, ups, achWrap);
     if (s.email) box.append(el('div', 'over-note', s.email));
     return box;
   }
@@ -200,7 +219,7 @@ export class AccountScreens {
 
   openLeaderboard(period: Period = 'daily'): void {
     this.period = period;
-    this.lb.classList.remove('hidden');
+    show(this.lb);
     void this.loadLb();
   }
 
