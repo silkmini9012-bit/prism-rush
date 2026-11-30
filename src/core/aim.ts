@@ -1,5 +1,6 @@
 import { BALL_R, COLS, FLOOR_Y, GRID_ROWS, LAUNCH_X, LAUNCH_Y, TOP_Y, WORLD_W } from './constants';
 import { BLOCK_SIZE, Game, blockLeft, blockTop } from './game';
+import { BlockType } from './types';
 
 const DEG = Math.PI / 180;
 const ASSIST_DEG = 3;
@@ -67,7 +68,8 @@ export function assistAim(game: Game, dir: { x: number; y: number }): void {
   let best = Infinity, bestA = a;
   for (let r = 0; r < GRID_ROWS; r++) {
     for (let c = 0; c < COLS; c++) {
-      if (!game.cell(r, c).alive) continue;
+      const cb = game.cell(r, c);
+      if (!cb.alive || cb.type === BlockType.Mirror) continue; // never snap onto an unbreakable mirror
       const bx = blockLeft(c) + BLOCK_SIZE / 2 - LAUNCH_X;
       const by = blockTop(r) + BLOCK_SIZE / 2 - LAUNCH_Y;
       const ba = Math.atan2(by, bx);

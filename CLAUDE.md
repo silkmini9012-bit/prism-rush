@@ -9,7 +9,7 @@
 - Particle cap 600, active ball cap 48, DPR cap 2.
 - No external image/sound/font files: art via canvas, sound via WebAudio oscillators/noise.
 - All user-facing strings live in `src/ui/i18n.ts` (en + ko).
-- Capacitor plugins allowed: haptics, share, splash-screen, status-bar. Nothing else.
+- Capacitor plugins allowed: app (back button / lifecycle), haptics, share, splash-screen, status-bar. Nothing else (`npm run check:android` enforces it).
 
 ## Before committing
 `npm run typecheck && npm test && npm run build` must pass. Tuning changes → run `npm run sim` and note the result in the commit message.
@@ -35,3 +35,11 @@
 - Screens/modals show/hide only via `show()`/`hide()` in `src/ui/screens.ts` (180 ms transitions); never toggle `.hidden` directly on them.
 - Store assets are generated: `npm run store` (graphics + 8 screenshots), `npm run brand` (+ `npm run assets`) for icons. Don't hand-edit the PNGs.
 - Legal pages come from `docs/PRIVACY(.ko).md` / `docs/terms(.ko).md` via `tools/build-legal.mjs` (runs in `npm run build`).
+
+## Stage 5 additions
+- Fever (PRISM OVERDRIVE) lives in `src/core/game.ts` only, same rules in every mode (no `GameOptions`). Any change to its scoring → re-fit the cap with `npm run bounds` (0 violations over 600 bot runs) and update verify.ts + schema.sql + parity values together.
+- MIRROR / SHIELD and the density-floor refill must stay deterministic for `(seed, rowNumber, level)`; gimmick rng is consumed only when the gimmick is unlocked, so LV1–4 rows (and `WELCOME_SEED`) never change.
+- Mirrors never count for occupancy, lowest row, row clear or game over. Tests that hand-build sparse boards set `game.densityFloor = 0`.
+- Back-button rules are pure (`src/ui/backStack.ts`). Dismissable modals register with `registerBack()` in `screens.ts`; never handle back by toggling DOM directly.
+- All haptics go through `buzz()` (gate: 60 ms + 8/s, `src/core/haptics.ts`); only the settings preview may pass `force`.
+- Fever visuals: sprites only, no new particles; quality < 2 → border glow only.

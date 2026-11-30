@@ -17,6 +17,7 @@ let perfects = 0;
 const runs = Number(process.argv[2] ?? 40);
 const AIM_SECONDS = 2.2; // human think + drag time per turn
 let totT = 0, totTurns = 0, totScore = 0, totLvl = 0, maxBalls = 0, prismSplits = 0, bombs = 0, combos = 0;
+let fevers = 0, feverPts = 0, refills = 0, mirrorBounces = 0, shieldBreaks = 0, mirrorShatters = 0;
 const durations: number[] = [];
 for (let i = 0; i < runs; i++) {
   const g = new Game(loadout);
@@ -44,6 +45,10 @@ for (let i = 0; i < runs; i++) {
         if (e.type === Ev.Explode) bombs++;
         if (e.type === Ev.Combo && e.v >= 5) combos++;
         if (e.type === Ev.Perfect) perfects++;
+        if (e.type === Ev.Refill) refills++;
+        if (e.type === Ev.MirrorBounce) mirrorBounces++;
+        if (e.type === Ev.ShieldBreak) shieldBreaks++;
+        if (e.type === Ev.MirrorShatter) mirrorShatters++;
       }
       g.eventCount = 0;
     }
@@ -53,6 +58,7 @@ for (let i = 0; i < runs; i++) {
   }
   void GRID_ROWS; void BlockType;
   durations.push(simT);
+  fevers += g.fevers; feverPts += g.feverPoints;
   totShards += shardsForRun(g.score, g.rowsCleared, g.level);
   totT += simT; totTurns += turns; totScore += g.score; totLvl += g.level;
 }
@@ -62,3 +68,4 @@ console.log(`avgTurns=${(totTurns / runs).toFixed(1)} avgScore=${(totScore / run
 console.log(`perfects/run=${(perfects / runs).toFixed(1)}`);
 console.log(`shards/run=${(totShards / runs).toFixed(0)}`);
 console.log(`prismSplits/run=${(prismSplits / runs).toFixed(1)} explosions/run=${(bombs / runs).toFixed(1)} combo5+/run=${(combos / runs).toFixed(1)}`);
+console.log(`fevers/run=${(fevers / runs).toFixed(1)} feverShare=${((feverPts / Math.max(1, totScore)) * 100).toFixed(0)}% refills/run=${(refills / runs).toFixed(1)} mirrorBounces/run=${(mirrorBounces / runs).toFixed(1)} shieldBreaks/run=${(shieldBreaks / runs).toFixed(1)} mirrorShatters/run=${(mirrorShatters / runs).toFixed(1)}`);

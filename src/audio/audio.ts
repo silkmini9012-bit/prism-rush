@@ -1,6 +1,7 @@
 // WebAudio-only synthesis. No files. Graph: voices → sfx/music bus → master → compressor → out.
 
-const A_MINOR_PENTA = [0, 3, 5, 7, 10]; // semitone offsets
+import { C4_MIDI, comboGain, comboSemis } from './scale';
+
 const midiHz = (m: number): number => 440 * Math.pow(2, (m - 69) / 12);
 
 // 8-bar loop in A minor: Am | Am | F | F | C | C | G | Em  (root midi notes for the bass)
@@ -268,50 +269,57 @@ export class Audio {
   }
 
   /**
-   * Hit by material: 0 normal = soft glass tick, 1 tough = metallic clank (inharmonic bandpassed
-   * square pair), 4 prism = bright FM ting. Others use the normal voice.
+   * Hit by material: 0 normal = soft glass tick, 1 tough / 6 shield = metallic clank (inharmonic
+   * bandpassed square pair), 4 prism / 5 mirror = bright FM ting. `semis` = combo ladder offset
+   * (src/audio/scale.ts): timbre stays per material, only the pitch climbs; gain is normalised.
    */
-  hitMaterial(kind: number, pitch = 0): void {
+  hitMaterial(kind: number, semis = 0): void {
     if (!this.ok()) return;
     const ctx = this.ctx!, t = ctx.currentTime;
     if (t - this.lastHit < 0.022) return;
     this.lastHit = t;
     this.lastMaterial = kind;
-    if (kind === 1) {
+    this.lastSemis = semis;
+    const gk = comboGain(semis);
+    if (kind === 1 || kind === 6) {
       const f = ctx.createBiquadFilter();
       f.type = 'bandpass';
       f.frequency.value = 2400;
       f.Q.value = 6;
       const gnode = ctx.createGain();
-      gnode.gain.setValueAtTime(0.12, t);
+      gnode.gain.setValueAtTime(0.12 * gk, t);
       gnode.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
       f.connect(gnode).connect(this.sfx);
       for (const ratio of [1, 2.76]) {
         const o = ctx.createOscillator();
         o.type = 'square';
-        o.frequency.value = midiHz(64 + pitch) * ratio;
+        o.frequency.value = midiHz(C4_MIDI + semis) * ratio;
         o.connect(f);
         o.start(t);
         o.stop(t + 0.17);
       }
       return;
     }
-    if (kind === 4) {
+    if (kind === 4 || kind === 5) {
       const car = ctx.createOscillator(), mod = ctx.createOscillator(), mg = ctx.createGain(), gnode = ctx.createGain();
       car.type = 'sine'; mod.type = 'sine';
-      car.frequency.value = midiHz(96 + pitch);
-      mod.frequency.value = midiHz(96 + pitch) * 2.01;
+      const hz = midiHz(C4_MIDI + 36 + semis);
+      car.frequency.value = hz;
+      mod.frequency.value = hz * 2.01;
       mg.gain.setValueAtTime(600, t);
       mg.gain.exponentialRampToValueAtTime(1, t + 0.12);
-      gnode.gain.setValueAtTime(0.07, t);
+      gnode.gain.setValueAtTime(0.07 * gk, t);
       gnode.gain.exponentialRampToValueAtTime(0.0001, t + 0.14);
       mod.connect(mg).connect(car.frequency);
       car.connect(gnode).connect(this.sfx);
       car.start(t); mod.start(t); car.stop(t + 0.15); mod.stop(t + 0.15);
       return;
     }
-    this.softTick(pitch, t);
+    this.softTick(semis, t, gk);
   }
+
+  /** last combo-ladder offset used by a hit (tests / debug) */
+  lastSemis = 0;
 
   /** last material voice used (tests / debug) */
   lastMaterial = -1;
@@ -324,14 +332,14 @@ export class Audio {
     this.softTick(pitch, t);
   }
 
-  private softTick(pitch: number, t: number): void {
+  private softTick(semis: number, t: number, gk = 1): void {
     const ctx = this.ctx!;
     const o = ctx.createOscillator();
     const gnode = ctx.createGain();
     o.type = 'square';
-    o.frequency.setValueAtTime(midiHz(76 + pitch), t);
-    o.frequency.exponentialRampToValueAtTime(midiHz(64 + pitch), t + 0.05);
-    gnode.gain.setValueAtTime(0.07, t);
+    o.frequency.setValueAtTime(midiHz(C4_MIDI + 12 + semis), t);
+    o.frequency.exponentialRampToValueAtTime(midiHz(C4_MIDI + semis), t + 0.05);
+    gnode.gain.setValueAtTime(0.07 * gk, t);
     gnode.gain.exponentialRampToValueAtTime(0.0001, t + 0.07);
     o.connect(gnode).connect(this.sfx);
     o.start(t);
@@ -368,18 +376,17 @@ export class Audio {
     o.stop(t + 0.4);
   }
 
-  /** rising pentatonic step per combo */
-  combo(n: number): void {
+  /** combo note: C4 D4 E4 G4 A4 C5 D5 E5 G5 for combo 1..9, an octave up in fever (level-normalised) */
+  combo(n: number, fever = false): void {
     if (!this.ok()) return;
     const ctx = this.ctx!, t = ctx.currentTime;
-    const deg = Math.min(n, 12);
-    const m = 69 + 12 * Math.floor(deg / 5) + A_MINOR_PENTA[deg % 5]!;
+    const semis = comboSemis(n, fever);
     const o = ctx.createOscillator();
     const gnode = ctx.createGain();
     o.type = 'triangle';
-    o.frequency.value = midiHz(m);
+    o.frequency.value = midiHz(C4_MIDI + semis);
     gnode.gain.setValueAtTime(0.0001, t);
-    gnode.gain.linearRampToValueAtTime(0.16, t + 0.01);
+    gnode.gain.linearRampToValueAtTime(0.16 * comboGain(semis), t + 0.01);
     gnode.gain.exponentialRampToValueAtTime(0.0001, t + 0.25);
     o.connect(gnode).connect(this.sfx);
     o.start(t);
@@ -430,6 +437,103 @@ export class Audio {
     mod.start(t);
     car.stop(t + 0.37);
     mod.stop(t + 0.37);
+  }
+
+  /** PRISM OVERDRIVE stinger: spectral up-sweep (C major arpeggio) + shimmer, ~0.6 s */
+  fever(): void {
+    if (!this.ok()) return;
+    const ctx = this.ctx!, t = ctx.currentTime;
+    [72, 76, 79, 84, 88].forEach((m, i) => {
+      const o = ctx.createOscillator();
+      const gnode = ctx.createGain();
+      o.type = i % 2 ? 'triangle' : 'square';
+      o.frequency.value = midiHz(m);
+      const st = t + i * 0.055;
+      gnode.gain.setValueAtTime(0.0001, st);
+      gnode.gain.linearRampToValueAtTime(0.07 * comboGain(m - 72), st + 0.01);
+      gnode.gain.exponentialRampToValueAtTime(0.0001, st + 0.34);
+      o.connect(gnode).connect(this.sfx);
+      o.start(st);
+      o.stop(st + 0.36);
+    });
+    const src = ctx.createBufferSource();
+    src.buffer = this.noise;
+    const f = ctx.createBiquadFilter();
+    f.type = 'bandpass';
+    f.Q.value = 3;
+    f.frequency.setValueAtTime(800, t);
+    f.frequency.exponentialRampToValueAtTime(9000, t + 0.5);
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.0001, t);
+    ng.gain.linearRampToValueAtTime(0.12, t + 0.25);
+    ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.6);
+    src.connect(f).connect(ng).connect(this.sfx);
+    src.start(t, Math.random() * 0.3);
+    src.stop(t + 0.62);
+    this.fevers++;
+  }
+
+  /** stingers played (tests / debug) */
+  fevers = 0;
+
+  /** fever over: short soft fall */
+  feverEnd(): void {
+    if (!this.ok()) return;
+    const ctx = this.ctx!, t = ctx.currentTime;
+    const o = ctx.createOscillator();
+    const gnode = ctx.createGain();
+    o.type = 'triangle';
+    o.frequency.setValueAtTime(midiHz(84), t);
+    o.frequency.exponentialRampToValueAtTime(midiHz(72), t + 0.28);
+    gnode.gain.setValueAtTime(0.06, t);
+    gnode.gain.exponentialRampToValueAtTime(0.0001, t + 0.3);
+    o.connect(gnode).connect(this.sfx);
+    o.start(t);
+    o.stop(t + 0.32);
+  }
+
+  private lastGlint = 0;
+
+  /** MIRROR bounce: tiny bright glint (rate-limited) */
+  glint(): void {
+    if (!this.ok()) return;
+    const ctx = this.ctx!, t = ctx.currentTime;
+    if (t - this.lastGlint < 0.05) return;
+    this.lastGlint = t;
+    const o = ctx.createOscillator();
+    const gnode = ctx.createGain();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(midiHz(100), t);
+    o.frequency.exponentialRampToValueAtTime(midiHz(107), t + 0.04);
+    gnode.gain.setValueAtTime(0.045, t);
+    gnode.gain.exponentialRampToValueAtTime(0.0001, t + 0.09);
+    o.connect(gnode).connect(this.sfx);
+    o.start(t);
+    o.stop(t + 0.1);
+  }
+
+  /** SHIELD broke: metallic crash + low thump */
+  shieldBreak(): void {
+    if (!this.ok()) return;
+    const ctx = this.ctx!, t = ctx.currentTime;
+    const f = ctx.createBiquadFilter();
+    f.type = 'bandpass';
+    f.frequency.setValueAtTime(3200, t);
+    f.frequency.exponentialRampToValueAtTime(700, t + 0.3);
+    f.Q.value = 4;
+    const gnode = ctx.createGain();
+    gnode.gain.setValueAtTime(0.16, t);
+    gnode.gain.exponentialRampToValueAtTime(0.0001, t + 0.34);
+    f.connect(gnode).connect(this.sfx);
+    for (const ratio of [1, 2.76, 4.1]) {
+      const o = ctx.createOscillator();
+      o.type = 'square';
+      o.frequency.value = midiHz(55) * ratio;
+      o.connect(f);
+      o.start(t);
+      o.stop(t + 0.35);
+    }
+    this.destroy(false, -5);
   }
 
   levelUp(): void {

@@ -19,9 +19,16 @@ export interface Theme {
   swatch: [string, string, string];
 }
 
+/** stage 5 gimmicks keep one look across palettes: silver glass MIRROR, gold SHIELD */
+const MIRROR_RGB: RGB = [200, 216, 240];
+const SHIELD_RGB: RGB = [255, 204, 84];
+
 const T = (id: ThemeId, bg: string, glowA: RGB, glowB: RGB, n: RGB, tough: RGB, bomb: RGB, split: RGB, prism: RGB, ball: string, ballTemp: string, accent: string): Theme => ({
   id, bg, glowA, glowB,
-  blocks: { [BlockType.Normal]: n, [BlockType.Tough]: tough, [BlockType.Bomb]: bomb, [BlockType.Split]: split, [BlockType.Prism]: prism },
+  blocks: {
+    [BlockType.Normal]: n, [BlockType.Tough]: tough, [BlockType.Bomb]: bomb, [BlockType.Split]: split, [BlockType.Prism]: prism,
+    [BlockType.Mirror]: MIRROR_RGB, [BlockType.Shield]: SHIELD_RGB,
+  },
   ball, ballTemp, accent,
   swatch: [`rgb(${n.join(',')})`, `rgb(${tough.join(',')})`, `rgb(${bomb.join(',')})`],
 });

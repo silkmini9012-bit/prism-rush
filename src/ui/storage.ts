@@ -3,6 +3,7 @@ import { migrate, SaveV2 } from '../core/save';
 
 export type { SaveV2, Settings } from '../core/save';
 
+const KEY_V4 = 'prismrush.v4';
 const KEY_V3 = 'prismrush.v3';
 const KEY_V2 = 'prismrush.v2';
 const KEY_V1 = 'prismrush.v1';
@@ -12,6 +13,9 @@ export let storageOk = true;
 
 export function load(): SaveV2 {
   try {
+    const v4 = localStorage.getItem(KEY_V4);
+    if (v4) return migrate(JSON.parse(v4));
+    // v3 → v4 (adds the once-only tips list). v3 key kept as backup.
     const v3 = localStorage.getItem(KEY_V3);
     if (v3) return migrate(JSON.parse(v3));
     // v2 → v3 (adds tutorial/records/achievements, haptics boolean → level). v2 key kept as backup.
@@ -28,7 +32,7 @@ export function load(): SaveV2 {
 
 export function save(data: SaveV2): void {
   try {
-    localStorage.setItem(KEY_V3, JSON.stringify(data));
+    localStorage.setItem(KEY_V4, JSON.stringify(data));
     storageOk = true;
   } catch {
     storageOk = false;

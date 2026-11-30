@@ -35,3 +35,18 @@ const viol = rows.filter((r) => r.score > maxScoreFor(r.level, r.secs * 1000));
 console.log(`cap violations: ${viol.length}/${rows.length}`, viol.slice(0, 5));
 const ratios = rows.map((r) => r.score / maxScoreFor(r.level, r.secs * 1000)).sort((a, b) => b - a);
 console.log('highest score/cap ratios:', ratios.slice(0, 5).map((x) => x.toFixed(2)).join(' '));
+// fit: for each (P, T) on a grid, the smallest K (×1.25 headroom, rounded up to 100) covering every
+// run; report the tightest few (lowest mean cap/score) — copy the winner into verify.ts + schema.sql
+const fits: { k: number; p: number; t: number; mean: number }[] = [];
+for (let p = 1.6; p <= 2.61; p += 0.1) {
+  for (let t = 0.2; t <= 0.81; t += 0.1) {
+    let need = 0;
+    for (const r of rows) need = Math.max(need, r.score / (Math.pow(Math.max(1, r.level), p) * Math.pow(Math.max(1, r.secs / 60), t)));
+    const k = Math.ceil((need * 1.25) / 100) * 100;
+    let mean = 0;
+    for (const r of rows) mean += (k * Math.pow(Math.max(1, r.level), p) * Math.pow(Math.max(1, r.secs / 60), t)) / Math.max(1, r.score);
+    fits.push({ k, p: Math.round(p * 10) / 10, t: Math.round(t * 10) / 10, mean: mean / rows.length });
+  }
+}
+fits.sort((a, b) => a.mean - b.mean);
+console.log('tightest fits (K, P, T, mean cap/score):', fits.slice(0, 4).map((f) => `${f.k},${f.p},${f.t},${f.mean.toFixed(1)}`).join(' | '));

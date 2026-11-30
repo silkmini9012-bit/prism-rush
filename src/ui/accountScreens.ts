@@ -5,7 +5,7 @@ import { achievementStates } from '../core/achievements';
 import { AuthError } from '../platform/auth';
 import type { Account } from './account';
 import { StrKey, t } from './i18n';
-import { button, el, hide, show } from './screens';
+import { button, el, hide, registerBack, show } from './screens';
 import type { Progress } from './progress';
 
 const fmt = (n: number): string => n.toLocaleString();
@@ -65,6 +65,8 @@ export class AccountScreens {
       m.addEventListener('click', (e) => e.stopPropagation());
     }
     root.append(this.modal, this.lb);
+    registerBack(this.modal, 'account', () => this.close());
+    registerBack(this.lb, 'leaderboard', () => hide(this.lb));
   }
 
   // ───────────── account / profile ─────────────

@@ -206,6 +206,22 @@ const en = {
   ad_daily7: 'Play 7 daily challenges',
   a_labMax: 'Fully Upgraded',
   ad_labMax: 'Max out the Lab',
+  // stage 5
+  feverBanner: 'PRISM OVERDRIVE',
+  fever: 'FEVER',
+  tipFever: 'PRISM OVERDRIVE! Keep the combo alive — points ×2 (×3 at combo 9)',
+  tipMirror: 'MIRROR: unbreakable, bounces balls perfectly — only bombs shatter it',
+  tipShield: 'SHIELD: blocks around it can’t break while it stands — break it first',
+  exitArm: 'Press back again to exit',
+  autoPaused: 'Paused while you were away — tap Resume to continue',
+  mp_count: '{p} / {n}',
+  mp_level: 'LV {p} / {n}',
+  mp_combo: '×{p} / ×{n}',
+  mp_score: '{p} / {n} pts',
+  mp_balls: '{p} / {n} balls',
+  mp_rows: '{p} / {n} rows',
+  mp_blocks: '{p} / {n} blocks',
+  hapticPreview: 'Vibration: {n}',
 };
 
 type Dict = typeof en;
@@ -416,6 +432,22 @@ const ko: Dict = {
   ad_daily7: '데일리 챌린지 7회',
   a_labMax: '풀 업그레이드',
   ad_labMax: '랩 업그레이드 전부 완료',
+  // stage 5
+  feverBanner: 'PRISM OVERDRIVE',
+  fever: '피버',
+  tipFever: '프리즘 오버드라이브! 콤보를 이어가면 점수 ×2 (콤보 9부터 ×3)',
+  tipMirror: '거울 블록: 부서지지 않고 공을 그대로 반사해요 — 폭탄으로만 깨져요',
+  tipShield: '방패 블록: 살아 있는 동안 주변 블록이 깨지지 않아요 — 먼저 부수세요',
+  exitArm: '한 번 더 누르면 종료돼요',
+  autoPaused: '자리를 비운 동안 일시정지했어요 — 계속을 눌러 이어가세요',
+  mp_count: '{p} / {n}개',
+  mp_level: 'LV {p} / {n}',
+  mp_combo: '×{p} / ×{n}',
+  mp_score: '{p} / {n}점',
+  mp_balls: '{p} / {n}개',
+  mp_rows: '{p} / {n}줄',
+  mp_blocks: '{p} / {n}개',
+  hapticPreview: '진동: {n}',
 };
 
 export const lang: 'ko' | 'en' = (navigator.language || 'en').toLowerCase().startsWith('ko') ? 'ko' : 'en';

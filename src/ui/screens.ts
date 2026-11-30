@@ -8,6 +8,7 @@ import type { ThemeId, UpgradeId, UpgradeLevels } from '../core/meta';
 import { COMBO_WINDOW_STEP, DAMAGE_THRESHOLDS, maxLevel, SHARD_GAIN_STEP, SPECIAL_RATE_STEP, THEME_RULES, UPGRADES } from '../core/meta';
 import { COMBO_WINDOW } from '../core/constants';
 import { THEMES } from '../render/themes';
+import { missionProgressText } from './format';
 
 // DOM overlays for menus (crisp text, real buttons, ≥48px targets). The board + HUD are canvas.
 
@@ -23,13 +24,41 @@ export function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, t
  * stops taking input immediately. State is the `hidden` class, so logic never waits on animation.
  */
 export const TRANSITION_MS = 180;
+
+/**
+ * Back-button registry (stage 5): dismissable modals register a closer; show()/hide() keep the
+ * open order so the hardware/browser back closes only the top-most one (src/ui/backStack.ts).
+ */
+interface BackEntry { id: string; close: () => void }
+const backable = new Map<HTMLElement, BackEntry>();
+const openOrder: HTMLElement[] = [];
+export function registerBack(e: HTMLElement, id: string, close: () => void): void {
+  backable.set(e, { id, close });
+  e.dataset.back = id;
+}
+/** top-most open dismissable modal, or null */
+export function topModal(): BackEntry | null {
+  for (let i = openOrder.length - 1; i >= 0; i--) {
+    const e = openOrder[i]!;
+    if (!e.classList.contains('hidden') && !e.classList.contains('leaving')) return backable.get(e) ?? null;
+  }
+  return null;
+}
+
 export function show(e: HTMLElement): void {
+  if (backable.has(e)) {
+    const i = openOrder.indexOf(e);
+    if (i >= 0) openOrder.splice(i, 1);
+    openOrder.push(e);
+  }
   if (!e.classList.contains('hidden') && !e.classList.contains('leaving')) return;
   e.classList.remove('hidden', 'leaving');
   e.classList.add('entering');
   window.setTimeout(() => e.classList.remove('entering'), TRANSITION_MS);
 }
 export function hide(e: HTMLElement): void {
+  const oi = openOrder.indexOf(e);
+  if (oi >= 0) openOrder.splice(oi, 1);
   if (e.classList.contains('hidden') || e.classList.contains('leaving')) return;
   e.classList.remove('entering');
   e.classList.add('leaving');
@@ -131,6 +160,7 @@ export class Screens {
   private titleStats: HTMLElement;
   private pauseBtn: HTMLButtonElement;
   private pause: HTMLElement;
+  private pauseNote: HTMLElement;
   private over: HTMLElement;
   private overTitle: HTMLElement;
   private overScore: HTMLElement;
@@ -214,8 +244,11 @@ export class Screens {
     // pause
     this.pause = el('div', 'screen modal hidden');
     const pc = el('div', 'card');
+    this.pauseNote = el('div', 'over-note pause-note hidden');
+    this.pauseNote.dataset.testid = 'pause-note';
     pc.append(
       el('h2', '', t('paused')),
+      this.pauseNote,
       button('primary', t('resume'), () => cb.onResume()),
       button('', t('restart'), () => cb.onRestart()),
       button('', t('settings'), () => { cb.onClick(); this.openSettings(); }),
@@ -289,6 +322,12 @@ export class Screens {
     const copy = button('primary', t('copy'), () => void this.copyShare());
     shc.append(el('h2', '', t('shareCard')), this.sharePre, this.shareStatus, copy, button('ghost', t('close'), () => hide(this.shareEl)));
     this.shareEl.append(shc);
+
+    registerBack(this.settings, 'settings', () => this.closeSettings());
+    registerBack(this.lab, 'lab', () => this.closeLab());
+    registerBack(this.shareEl, 'share', () => hide(this.shareEl));
+    // back on the daily chest = claim it (the reward is never lost to a stray back press)
+    registerBack(this.chest, 'chest', () => claim.click());
 
     // desktop side panels (CSS shows them only on wide screens)
     this.sideL = el('div', 'side side-l hidden');
@@ -394,7 +433,7 @@ export class Screens {
     const fill = el('div', 'fill');
     fill.style.width = `${Math.round((Math.min(m.progress, m.mission.target) / m.mission.target) * 100)}%`;
     bar.append(fill);
-    r.append(label, bar, el('div', 'mission-num', `${fmt(Math.min(m.progress, m.mission.target))}/${fmt(m.mission.target)}`));
+    r.append(label, bar, el('div', 'mission-num', missionProgressText(m.mission.kind, m.progress, m.mission.target)));
     return r;
   }
 
@@ -424,7 +463,9 @@ export class Screens {
     for (const l of runLines) this.sideR.append(el('div', 'side-line', l));
   }
 
-  showPause(on: boolean): void {
+  showPause(on: boolean, note = ''): void {
+    this.pauseNote.textContent = note;
+    this.pauseNote.classList.toggle('hidden', !note);
     if (on) show(this.pause); else hide(this.pause);
     if (!on) this.closeSettings();
   }
@@ -694,8 +735,17 @@ export class Screens {
     this.noticeTimer = window.setTimeout(() => hide(this.noticeEl), ms);
   }
 
+  /** one-time gimmick tip: same toast, placed in the strip above the launcher (never over the board) */
+  tip(msg: string, ms = 3600): void {
+    this.toast(msg, ms);
+    this.toastEl.classList.add('tip');
+    this.toastEl.dataset.testid = 'tip';
+  }
+
   toast(msg: string, ms = 1800): void {
     this.toastEl.textContent = msg;
+    this.toastEl.classList.remove('tip');
+    delete this.toastEl.dataset.testid;
     this.toastEl.classList.remove('hidden');
     window.clearTimeout(this.toastTimer);
     this.toastTimer = window.setTimeout(() => this.toastEl.classList.add('hidden'), ms);

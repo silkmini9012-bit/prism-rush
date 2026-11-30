@@ -17,6 +17,8 @@ export const TYPE_RGB: Record<BlockType, [number, number, number]> = {
   [BlockType.Bomb]: [255, 140, 50],
   [BlockType.Split]: [120, 255, 140],
   [BlockType.Prism]: [255, 255, 255],
+  [BlockType.Mirror]: [200, 216, 240],
+  [BlockType.Shield]: [255, 204, 84],
 };
 
 export function rgba(c: readonly [number, number, number], a: number): string {
@@ -30,14 +32,19 @@ export const TYPE_CSS: Record<BlockType, string> = {
   [BlockType.Bomb]: rgba(TYPE_RGB[BlockType.Bomb], 1),
   [BlockType.Split]: rgba(TYPE_RGB[BlockType.Split], 1),
   [BlockType.Prism]: rgba(TYPE_RGB[BlockType.Prism], 1),
+  [BlockType.Mirror]: rgba(TYPE_RGB[BlockType.Mirror], 1),
+  [BlockType.Shield]: rgba(TYPE_RGB[BlockType.Shield], 1),
 };
+
+/** gold rim for blocks protected by a SHIELD */
+export const SHIELD_GOLD = '#ffd25a';
 
 export function applyTheme(t: Theme): void {
   LIVE.bg = t.bg;
   LIVE.ball = t.ball;
   LIVE.ballTemp = t.ballTemp;
   LIVE.accent = t.accent;
-  for (let k = 0; k <= BlockType.Prism; k++) {
+  for (let k = 0; k <= BlockType.Shield; k++) {
     const rgb = t.blocks[k as BlockType];
     TYPE_RGB[k as BlockType] = rgb;
     TYPE_CSS[k as BlockType] = rgba(rgb, 1);

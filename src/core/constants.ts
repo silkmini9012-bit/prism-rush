@@ -51,7 +51,34 @@ export const RECALL_AFTER = 24;
 
 /** Ball trail: TRAIL_LEN samples taken every TRAIL_EVERY ticks (+ one at every bounce) ≈ 0.4s of path. */
 export const TRAIL_LEN = 16;
+/** ring-buffer capacity: fever draws 1.5× the trail (TRAIL_LEN × 1.5) */
+export const TRAIL_BUF = 24;
 export const TRAIL_EVERY = 3;
 
 /** blocks one ball must destroy between wall touches for a PERFECT shot */
 export const PERFECT_CHAIN = 3;
+
+// ───── stage 5: PRISM OVERDRIVE (fever) ─────
+/** combo that triggers fever */
+export const FEVER_COMBO = 5;
+/** base fever length (sim seconds) */
+export const FEVER_BASE = 6;
+/** fever never lasts longer than this from its start, however long the combo runs */
+export const FEVER_MAX = 12;
+/** each block destroyed during fever adds this much time (capped by FEVER_MAX) */
+export const FEVER_EXTEND = 0.5;
+/** score multiplier during fever; FEVER_MULT_HI from combo FEVER_HI_COMBO */
+export const FEVER_MULT = 2;
+export const FEVER_MULT_HI = 3;
+export const FEVER_HI_COMBO = 9;
+
+// ───── stage 5: board density floor ─────
+/** after a turn, if alive blocks (mirrors excluded) fill less than this share of the safe area … */
+export const DENSITY_FLOOR = 0.35;
+/** … the next spawn tops up empty cells using this many extra seeded rows … */
+export const REFILL_ROWS = 2;
+/** … within the top REFILL_DEPTH rows of the board (never pushes the stack down) */
+export const REFILL_DEPTH = 3;
+/** gimmick blocks: first level they appear at */
+export const MIRROR_LEVEL = 5;
+export const SHIELD_LEVEL = 7;

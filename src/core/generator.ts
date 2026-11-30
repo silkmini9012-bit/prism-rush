@@ -1,4 +1,4 @@
-import { COLS, START_ROWS } from './constants';
+import { COLS, MIRROR_LEVEL, SHIELD_LEVEL, START_ROWS } from './constants';
 import { hashString, mulberry32 } from './rng';
 import { BLOCK_HP, BlockType } from './types';
 
@@ -13,6 +13,10 @@ export interface LevelParams {
   pressure: number;
   /** hp multiplier range: each block's hp = baseHp × (1 + floor(rng × hpTiers)) */
   hpTiers: number;
+  /** stage 5: chance a row carries its single MIRROR (0 before MIRROR_LEVEL) */
+  mirror: number;
+  /** stage 5: chance a row carries its single SHIELD (0 before SHIELD_LEVEL) */
+  shield: number;
 }
 
 /**
@@ -23,6 +27,11 @@ export interface LevelParams {
 export const HP_TIER_SLOPE = 2.8;
 /** opening rows (the pre-filled board) are 5–6 of 7 cells (71–86%) so the first shot can't whiff */
 export const OPENING_MIN = 5;
+/** stage 5 gimmick rates at their first level (tuned with `npm run sim`) */
+export const MIRROR_BASE = 0.16;
+export const SHIELD_BASE = 0.14;
+/** filler rows (density floor) use row numbers far above anything a run reaches */
+export const FILL_ROW_BASE = 1 << 20;
 
 export function levelParams(level: number): LevelParams {
   const L = Math.max(1, level) - 1;
@@ -35,6 +44,8 @@ export function levelParams(level: number): LevelParams {
     prism: Math.min(0.06 + 0.01 * L, 0.14),
     pressure: Math.max(1, 3 - L),
     hpTiers: level < 3 ? 1 : 1 + (L - 1) * HP_TIER_SLOPE,
+    mirror: level < MIRROR_LEVEL ? 0 : Math.min(MIRROR_BASE + 0.02 * (level - MIRROR_LEVEL), 0.3),
+    shield: level < SHIELD_LEVEL ? 0 : Math.min(SHIELD_BASE + 0.02 * (level - SHIELD_LEVEL), 0.26),
   };
 }
 
@@ -142,5 +153,32 @@ export function generateRow(
         break;
       }
     }
+  }
+  // Stage 5 gimmicks: at most one MIRROR and one SHIELD per row, each replacing a NORMAL cell.
+  // rng is only consumed when the gimmick is unlocked, so LV1–4 rows are unchanged.
+  if (p.mirror > 0 && rng() < p.mirror) placeOne(out, hpOut, BlockType.Mirror, rng);
+  if (p.shield > 0 && rng() < p.shield) placeOne(out, hpOut, BlockType.Shield, rng);
+}
+
+function placeOne(out: Int8Array, hpOut: Uint8Array, t: BlockType, rng: () => number): void {
+  const start = Math.floor(rng() * COLS);
+  for (let k = 0; k < COLS; k++) {
+    const c = (start + k) % COLS;
+    if (out[c] === BlockType.Normal) {
+      out[c] = t;
+      hpOut[c] = BLOCK_HP[t];
+      return;
+    }
+  }
+}
+
+/**
+ * Density-floor filler: deterministic for (seed, rowNumber, k, level). Same generator as a real
+ * row but gimmicks are turned into plain blocks (the one-per-row rule must hold after merging).
+ */
+export function generateFill(seed: string, rowNumber: number, k: number, level: number, out: Int8Array, hpOut: Uint8Array): void {
+  generateRow(seed, FILL_ROW_BASE + rowNumber * 4 + k, level, out, hpOut);
+  for (let c = 0; c < COLS; c++) {
+    if (out[c] === BlockType.Mirror || out[c] === BlockType.Shield) { out[c] = BlockType.Normal; hpOut[c] = 1; }
   }
 }
