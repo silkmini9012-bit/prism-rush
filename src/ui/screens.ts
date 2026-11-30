@@ -47,6 +47,8 @@ export interface TitleView {
   dailyBest: number;
   countdown: string;
   missions: MissionView[];
+  /** P0-4: just set a new casual best → celebrate on the title */
+  newBest: boolean;
 }
 
 export interface LabView {
@@ -163,7 +165,7 @@ export class Screens {
     gear.setAttribute('aria-label', t('settings'));
     gear.innerHTML = GEAR_SVG;
     const ver = el('div', 'version', t('version', { v: version }));
-    this.title.append(this.chips, logo, el('div', 'tagline', t('tagline')), this.titleBest, this.dailyCard, this.missionsBox,
+    this.title.append(this.chips, logo, this.titleBest, el('div', 'tagline', t('tagline')), this.dailyCard, this.missionsBox,
       actions, this.titleStats, gear, ver);
 
     // in-game pause button
@@ -281,7 +283,15 @@ export class Screens {
     const streak = el('div', 'chip', `🔥 ${t('streak', { n: v.streak })}${v.shield ? ' · 🛡' : ''}`);
     streak.title = v.shield ? t('shield') : '';
     this.chips.append(shard, streak);
-    this.titleBest.textContent = v.best > 0 ? `${t('best')} ${fmt(v.best)}` : '';
+    // P0-4: casual best, big, right under the logo (+ celebration after a new record)
+    this.titleBest.textContent = '';
+    this.titleBest.classList.toggle('celebrate', v.newBest);
+    if (v.best > 0) {
+      const lab = el('div', 'best-label', v.newBest ? t('newBestTitle') : t('bestLabel'));
+      const num = el('div', 'best-num', fmt(v.best));
+      num.dataset.testid = 'title-best';
+      this.titleBest.append(lab, num);
+    }
 
     this.dailyCard.textContent = '';
     const head = el('div', 'daily-head');
@@ -408,6 +418,9 @@ export class Screens {
     this.lab.classList.add('hidden');
   }
 
+  /** id of the card to pulse after a purchase */
+  bought: UpgradeId | null = null;
+
   renderLab(): void {
     if (!this.labView) return;
     const v = this.labView();
@@ -418,7 +431,7 @@ export class Screens {
       const lv = v.levels[u.id];
       const max = maxLevel(u.id);
       const cost = lv < max ? u.costs[lv]! : null;
-      const card = el('div', `up-card ${cost === null ? 'maxed' : ''}`);
+      const card = el('div', `up-card ${cost === null ? 'maxed' : ''} ${this.bought === u.id ? 'bought' : ''}`);
       const pips = el('div', 'pips');
       for (let i = 0; i < max; i++) pips.append(el('span', i < lv ? 'on' : ''));
       const fx = el('div', 'up-fx', upgradeFx(u.id, lv));
@@ -432,6 +445,7 @@ export class Screens {
       card.append(btn);
       this.labBody.append(card);
     }
+    this.bought = null;
   }
 
   // ───────────── chest ─────────────

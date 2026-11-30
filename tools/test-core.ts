@@ -283,4 +283,16 @@ const alive = (g: Game) => g.grid.filter((b) => b.alive).length;
   check('v1.1.1: 23:59 → 00:01 KST is a new local day (streak +1)', localDay(kstLate + 120_000, 540) === localDay(kstLate, 540) + 1 && localDay(kstLate + 120_000, 0) === localDay(kstLate, 0));
   check('v1.1.1: US Pacific (-480) day differs from KST at the same instant', localDateKey(kst8am, -480) === '20261130');
 }
+// P2-9: trail covers ~0.4s of flight
+{
+  const g = fresh();
+  put(g, 0, 0, BlockType.Normal);
+  g.fire(0.05, -1);
+  for (let i = 0; i < 54; i++) g.step(); // 0.45s, straight up the middle, no bounce yet
+  const b = g.balls.find((x) => x.active)!;
+  const n = b.trailLen;
+  const oi = ((b.trailHead - n + 32) % 16) * 2;
+  const span = Math.hypot(b.x - b.trail[oi]!, b.y - b.trail[oi + 1]!) / 1500;
+  check('P2-9 trail spans ≥0.37s of flight (16 samples × 25ms)', n === 16 && span >= 0.37, `n=${n} span=${span.toFixed(3)}s`);
+}
 console.log(`\n${passed} checks passed`);

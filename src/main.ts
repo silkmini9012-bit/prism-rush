@@ -58,9 +58,10 @@ let pointerId = -1;
 let lastCard = '';
 let sidesDirty = true;
 let countdownT = 0;
+let pendingBest = false;
 const aim: AimState = { active: false, dx: 0, dy: -1 };
 const tmp = { x: 0, y: 0 };
-const hud: HudInfo = { best: data.best, levelLabel: t('level'), bestLabel: t('best'), hint: '' };
+const hud: HudInfo = { dropLabels: [0, 1, 2, 3].map((n) => n <= 1 ? t('dropNext') : t('dropIn', { n })), best: data.best, levelLabel: t('level'), bestLabel: t('best'), hint: '' };
 
 const screens = new Screens(uiRoot, {
   onPlay: () => startRun('normal'),
@@ -120,22 +121,27 @@ function titleView(): TitleView {
     dailyBest: data.daily.best,
     countdown: formatCountdown(progress.countdownMs),
     missions: missionViews(false),
+    newBest: pendingBest,
   };
 }
 
+/** P0-3: player-facing run stats only; the seed is developer info (shown with ?debug=1). */
 function runLines(): string[] {
   const key = progress.todayKey;
   const lines = [
     mode === 'normal' ? `${t('play')}` : mode === 'daily' ? t('dailyRun', { key }) : t('practiceRun', { key }),
-    `${t('seed')} ${game.seed}`,
-    `◆ ${data.shards.toLocaleString()}`,
+    t('statRows', { n: game.rowsCleared }),
+    t('statCombo', { n: game.maxCombo }),
+    t('statBalls', { n: Math.max(game.maxOwnedBalls, game.ownedBalls) }),
   ];
   if (mode === 'practice') lines.push(t('practiceNote'));
+  if (debug) lines.push(`${t('seed')} ${game.seed}`);
   return lines;
 }
 
 function buyUpgrade(id: UpgradeId, ev: MouseEvent): void {
   if (!progress.buy(id)) return;
+  screens.bought = id;
   audio.levelUp();
   buzz('success');
   renderer.burstAtClient(ev.clientX, ev.clientY, BlockType.Prism);
@@ -177,6 +183,18 @@ function goTitle(): void {
   renderer.particles.clear();
   renderer.hideBlocks = false;
   screens.showTitle(titleView());
+  if (pendingBest) {
+    // P0-4 celebration: burst behind the BEST number + fanfare, once
+    pendingBest = false;
+    const el = document.querySelector('[data-testid=title-best]');
+    if (el) {
+      const r = el.getBoundingClientRect();
+      renderer.burstAtClient(r.left + r.width / 2, r.top + r.height / 2, BlockType.Prism);
+      renderer.burstAtClient(r.left + r.width / 2, r.top + r.height / 2, BlockType.Bomb);
+    }
+    audio.levelUp();
+    buzz('success');
+  }
 }
 
 function startRun(m: RunMode): void {
@@ -256,6 +274,7 @@ function finishRun(): void {
   state = 'over';
   const r = progress.finishRun(game, mode);
   lastCard = r.card;
+  if (r.isBest && mode === 'normal') pendingBest = true;
   hud.best = data.best;
   if (r.isBest) buzz('success');
   const title = mode === 'daily' ? t('dailyRun', { key: r.dailyKey }) : mode === 'practice' ? t('practiceRun', { key: r.dailyKey }) : t('gameOver');
@@ -396,8 +415,8 @@ function handleEvents(): void {
         renderer.burst(e.x, e.y, BlockType.Bomb, 1.4);
         break;
       case Ev.PrismSplit:
-        audio.prism();
-        renderer.prismFlare(e.x, e.y);
+        audio.refract();
+        renderer.refractFlash(e.x, e.y);
         break;
       case Ev.SplitGain:
         audio.gain();
@@ -468,6 +487,8 @@ if (debug) {
     game, renderer, get state() { return state; },
     fire: (dx: number, dy: number) => game.fire(dx, dy),
     progress,
+    audio,
+    hud,
   };
 }
 

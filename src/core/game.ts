@@ -32,6 +32,8 @@ import {
   START_ROWS,
   SUBSTEPS,
   TOP_Y,
+  TRAIL_EVERY,
+  TRAIL_LEN as TRAIL,
   WORLD_W,
 } from './constants';
 import { generateRow, levelParams } from './generator';
@@ -39,7 +41,6 @@ import { CellLog } from './daily';
 import { GameOptions, NEUTRAL_OPTIONS, damageBonus } from './meta';
 import { Ball, Block, BlockType, Ev, GameEvent, Phase } from './types';
 
-const TRAIL = 8;
 const LOG_ROWS = 1024; // row log ring (share card uses the last 12)
 const EVENT_CAP = 1024;
 const DEG = Math.PI / 180;
@@ -95,6 +96,7 @@ export class Game {
   private fuses = 0;
   private readonly rowBuf = new Int8Array(COLS);
   private readonly hpBuf = new Uint8Array(COLS);
+  private tickCount = 0;
   private readonly rowLog = new Uint8Array(LOG_ROWS * COLS);
   readonly opts: GameOptions = { ...NEUTRAL_OPTIONS };
 
@@ -266,14 +268,17 @@ export class Game {
       ball.px = ball.x;
       ball.py = ball.y;
       for (let s = 0; s < SUBSTEPS && ball.active; s++) this.moveBall(ball, sub);
-      if (ball.active) {
-        const h = ball.trailHead;
-        ball.trail[h * 2] = ball.x;
-        ball.trail[h * 2 + 1] = ball.y;
-        ball.trailHead = (h + 1) % TRAIL;
-        if (ball.trailLen < TRAIL) ball.trailLen++;
-      }
+      if (ball.active && this.tickCount % TRAIL_EVERY === 0) this.pushTrail(ball);
     }
+    this.tickCount++;
+  }
+
+  private pushTrail(ball: Ball): void {
+    const h = ball.trailHead;
+    ball.trail[h * 2] = ball.x;
+    ball.trail[h * 2 + 1] = ball.y;
+    ball.trailHead = (h + 1) % TRAIL;
+    if (ball.trailLen < TRAIL) ball.trailLen++;
   }
 
   private spawnBall(x: number, y: number, vx: number, vy: number, temp: boolean): Ball | null {
@@ -305,14 +310,14 @@ export class Game {
     // walls
     if (ball.x < BALL_R) {
       ball.x = BALL_R;
-      if (ball.vx < 0) { ball.vx = -ball.vx; this.emit(Ev.Wall, 0, ball.y, 0); }
+      if (ball.vx < 0) { ball.vx = -ball.vx; this.pushTrail(ball); this.emit(Ev.Wall, 0, ball.y, 0); }
     } else if (ball.x > WORLD_W - BALL_R) {
       ball.x = WORLD_W - BALL_R;
-      if (ball.vx > 0) { ball.vx = -ball.vx; this.emit(Ev.Wall, WORLD_W, ball.y, 0); }
+      if (ball.vx > 0) { ball.vx = -ball.vx; this.pushTrail(ball); this.emit(Ev.Wall, WORLD_W, ball.y, 0); }
     }
     if (ball.y < TOP_Y + BALL_R) {
       ball.y = TOP_Y + BALL_R;
-      if (ball.vy < 0) { ball.vy = -ball.vy; this.emit(Ev.Wall, ball.x, TOP_Y, 1); }
+      if (ball.vy < 0) { ball.vy = -ball.vy; this.pushTrail(ball); this.emit(Ev.Wall, ball.x, TOP_Y, 1); }
     }
     if (ball.y > FLOOR_Y - BALL_R && ball.vy > 0) {
       this.collect(ball);
@@ -373,6 +378,7 @@ export class Game {
       ball.vy -= 2 * vn * ny;
     }
     this.keepAngle(ball);
+    this.pushTrail(ball);
     const blk = this.grid[best]!;
     const row = (best / COLS) | 0;
     const col = best % COLS;

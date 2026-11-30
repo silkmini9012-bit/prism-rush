@@ -101,6 +101,13 @@ const en = {
   storageOff: 'Saving unavailable (private mode) — progress lasts this session only',
   sideRun: 'THIS RUN',
   seed: 'Seed',
+  statRows: 'Rows cleared {n}',
+  statCombo: 'Max combo ×{n}',
+  statBalls: 'Most balls {n}',
+  dropIn: 'Drop in {n} turns',
+  dropNext: 'Drops next turn!',
+  bestLabel: 'BEST',
+  newBestTitle: 'NEW BEST!',
 };
 
 type Dict = typeof en;
@@ -206,6 +213,13 @@ const ko: Dict = {
   storageOff: '저장 불가(사생활 모드) — 이번 세션 동안만 유지돼요',
   sideRun: '이번 판',
   seed: '시드',
+  statRows: '제거한 행 {n}',
+  statCombo: '최대 콤보 ×{n}',
+  statBalls: '최대 보유 공 {n}',
+  dropIn: '하강까지 {n}턴',
+  dropNext: '다음 턴 하강!',
+  bestLabel: '최고 기록',
+  newBestTitle: '신기록!',
 };
 
 export const lang: 'ko' | 'en' = (navigator.language || 'en').toLowerCase().startsWith('ko') ? 'ko' : 'en';

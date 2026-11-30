@@ -4,6 +4,7 @@
 const { chromium } = require('playwright');
 const fs = require('node:fs');
 const OUT = process.env.E2E_OUT || 'e2e-out';
+const DOCS = process.env.DOCS_OUT || ''; // set to docs/ to refresh the committed screenshots
 const URL = process.env.E2E_URL || 'http://localhost:4173/?debug=1';
 fs.mkdirSync(OUT, { recursive: true });
 
@@ -51,7 +52,8 @@ async function forceGameOver(page) {
   }
 
   // 2) main flow
-  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'en-US', deviceScaleFactor: 2 });
+  // timezone pinned to KST so the local-midnight day key is checked against a known offset
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'en-US', deviceScaleFactor: 2, timezoneId: 'Asia/Seoul' });
   await ctx.addInitScript(() => {
     if (!sessionStorage.getItem('seeded')) {
       sessionStorage.setItem('seeded', '1');
@@ -72,14 +74,17 @@ async function forceGameOver(page) {
   // lab purchase
   await page.click('[data-testid=lab]');
   await page.waitForTimeout(250);
-  ok('damage tier unaffordable? no — 250 ≤ 310', await page.locator('[data-testid=buy-damage]').isEnabled());
-  ok('revive (5000) disabled', await page.locator('[data-testid=buy-revive]').isDisabled());
+  ok('damage (220 ≤ 310) affordable', await page.locator('[data-testid=buy-damage]').isEnabled());
+  ok('revive (650) disabled', await page.locator('[data-testid=buy-revive]').isDisabled());
+  const blur = async (sel) => page.evaluate((q) => getComputedStyle(document.querySelector(q)).backdropFilter, sel);
+  ok('P2-8 lab modal uses dim + blur(8px)', (await blur('.modal.lab')) === 'blur(8px)', await blur('.modal.lab'));
+  ok('P2-8 chest modal uses the same blur(8px)', (await blur('.modal.chest')) === 'blur(8px)');
   await page.click('[data-testid=buy-startBalls]');
   await page.waitForTimeout(300);
   shards = await page.evaluate(() => window.__prism.progress.data.shards);
-  ok('buying startBalls costs 120', shards === 190, String(shards));
-  ok('lab card now shows next cost 400', /400/.test((await page.locator('[data-testid=buy-startBalls]').textContent()) || ''));
-  ok('damage now unaffordable (250 > 190) → disabled', await page.locator('[data-testid=buy-damage]').isDisabled());
+  ok('buying startBalls costs 180', shards === 130, String(shards));
+  ok('lab card now shows next cost 250', /250/.test((await page.locator('[data-testid=buy-startBalls]').textContent()) || ''));
+  ok('damage now unaffordable (220 > 130) → disabled', await page.locator('[data-testid=buy-damage]').isDisabled());
   await page.screenshot({ path: `${OUT}/2-lab.png` });
   await page.getByRole('button', { name: 'Close' }).last().click();
 
@@ -87,7 +92,40 @@ async function forceGameOver(page) {
   await page.click('[data-testid=play]');
   await page.waitForTimeout(300);
   ok('run starts with 2 balls (startBalls Lv1)', (await page.evaluate(() => window.__prism.game.ownedBalls)) === 2);
-  for (let i = 0; i < 3; i++) {
+  const board = await page.evaluate(() => { const g = window.__prism.game; let n = 0, hp = 0; for (let r = 0; r < 3; r++) for (let c = 0; c < 7; c++) { const b = g.cell(r, c); if (b.alive) { n++; hp = Math.max(hp, b.maxHp); } } return { n, hp }; });
+  ok('P0-1 opening board 15–18 of 21 cells filled', board.n >= 15 && board.n <= 18, JSON.stringify(board));
+  ok('P0-2 LV1 board is hp1-only', board.hp === 1);
+  const ballsMission = await page.evaluate(() => { const p = window.__prism.progress; const i = p.missions.findIndex((m) => m.kind === 'ballsRun'); return i < 0 ? 'n/a' : p.missionProgress(i, window.__prism.game); });
+  ok('P0-5 "collect balls" mission reads 0 at run start (or not rolled today)', ballsMission === 0 || ballsMission === 'n/a', String(ballsMission));
+  if (DOCS) {
+    await page.addStyleTag({ content: '.fps{display:none!important}' });
+    await page.screenshot({ path: `${DOCS}/v111-1-first-aim.png` });
+  }
+  // the very first real shot must break something (P0-1)
+  await page.mouse.move(195, 700); await page.mouse.down();
+  await page.mouse.move(150, 330, { steps: 5 });
+  if (DOCS) { await page.waitForTimeout(150); await page.screenshot({ path: `${DOCS}/v111-1-first-aim.png` }); }
+  await page.mouse.up();
+  if (DOCS) { await page.waitForTimeout(520); await page.screenshot({ path: `${DOCS}/v111-2-first-shot-trail.png` }); }
+  await page.waitForFunction(() => window.__prism.game.canFire(), null, { timeout: 40000 });
+  ok('P0-1 first shot destroyed ≥1 block', (await page.evaluate(() => window.__prism.game.destroyed)) >= 1);
+  // P2-10: drop countdown label tracks the pressure clock
+  const drop = await page.evaluate(() => { const g = window.__prism.game, h = window.__prism.hud; return { p: g.pressure, label: h.dropLabels[g.pressure] }; });
+  ok('P2-10 danger-line label shows turns to next drop', drop.p === 2 && drop.label === 'Drop in 2 turns', JSON.stringify(drop));
+  // P2-11: a prism split fires the refraction flash + its own sound exactly once
+  await page.evaluate(() => {
+    const P = window.__prism; window.__refr = { snd: 0, fx: 0 };
+    const a = P.audio.refract.bind(P.audio); P.audio.refract = () => { window.__refr.snd++; a(); };
+    const r = P.renderer.refractFlash.bind(P.renderer); P.renderer.refractFlash = (x, y) => { window.__refr.fx++; r(x, y); };
+    const g = P.game; for (const b of g.grid) b.alive = false;
+    const put = (r2, c, t) => { const b = g.cell(r2, c); b.alive = true; b.type = t; b.hp = 1; b.maxHp = 1; b.fuse = -1; };
+    put(5, 3, 4); put(0, 0, 0); g.ownedBalls = 1;
+  });
+  await drag(page, 195, 700, 195, 300);
+  await page.waitForFunction(() => window.__prism.game.canFire(), null, { timeout: 40000 });
+  const refr = await page.evaluate(() => window.__refr);
+  ok('P2-11 prism split → refraction flash + refract sound once', refr.fx === 1 && refr.snd === 1, JSON.stringify(refr));
+  for (let i = 0; i < 1; i++) {
     await page.waitForFunction(() => window.__prism.game.canFire(), null, { timeout: 40000 });
     await drag(page, 195, 700, 90 + i * 100, 330);
   }
@@ -95,18 +133,22 @@ async function forceGameOver(page) {
   await forceGameOver(page);
   const earned = Number(await page.locator('.over-shards').getAttribute('data-final'));
   const after = await page.evaluate(() => window.__prism.progress.data.shards);
-  const f = await page.evaluate(() => { const g = window.__prism.game; return Math.floor(g.score / 40) + g.rowsCleared * 3 + g.level * 5; });
-  ok('game over grants floor(score/40)+rows*3+lv*5 shards', earned === f && earned > 0 && after >= before + earned, `earned=${earned} formula=${f} before=${before} after=${after}`);
+  const f = await page.evaluate(() => { const g = window.__prism.game; return Math.floor(Math.sqrt(g.score) * 0.2 + g.rowsCleared * 0.3 + g.level); });
+  ok('game over grants √score·0.2+rows·0.3+lv shards', earned === f && earned > 0 && after >= before + earned, `earned=${earned} formula=${f} before=${before} after=${after}`);
   await page.screenshot({ path: `${OUT}/3-gameover.png` });
+  if (DOCS) await page.screenshot({ path: `${DOCS}/v111-3-gameover.png` });
 
   // daily
   await page.getByRole('button', { name: 'Home' }).click();
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(400);
+  ok('P0-4 title shows BEST big + new-best celebration', (await page.locator('[data-testid=title-best]').isVisible()) &&
+    (await page.locator('.title-best.celebrate').count()) === 1);
   await page.click('[data-testid=daily]');
   await page.waitForTimeout(300);
   const seed = await page.evaluate(() => window.__prism.game.seed);
-  const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-  ok('daily run uses UTC date seed', seed === today, seed);
+  const today = await page.evaluate(() => { const d = new Date(); return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`; });
+  const kst = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()).replace(/-/g, '');
+  ok('P1-7 daily seed = device-local (KST) date', seed === today && seed === kst, `${seed} vs ${kst}`);
   ok('daily run uses neutral loadout (1 ball)', (await page.evaluate(() => window.__prism.game.ownedBalls)) === 1);
   await page.waitForFunction(() => window.__prism.game.canFire(), null, { timeout: 40000 });
   await drag(page, 195, 700, 250, 330);
@@ -150,6 +192,20 @@ async function forceGameOver(page) {
   await page.getByRole('button', { name: 'Resume' }).click();
   await page.waitForTimeout(500);
   await page.screenshot({ path: `${OUT}/5-sunset.png` });
+
+  // P0-3: desktop side panel shows run stats, not the seed (no ?debug)
+  {
+    const dctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'en-US' });
+    const dp = await dctx.newPage(); watch(dp, 'desktop');
+    await dp.goto(URL.replace('?debug=1', ''));
+    await dp.waitForTimeout(1300);
+    if (await dp.locator('[data-testid=claim]').isVisible()) await dp.click('[data-testid=claim]');
+    await dp.click('[data-testid=play]');
+    await dp.waitForTimeout(400);
+    const side = (await dp.locator('.side-r').textContent()) || '';
+    ok('P0-3 run panel shows rows/combo/balls, no seed', /Rows cleared/.test(side) && /Max combo/.test(side) && /Most balls/.test(side) && !/Seed|\d{8}-\d/.test(side), side);
+    await dctx.close();
+  }
 
   ok('console errors = 0', errors.length === 0, JSON.stringify(errors));
   await browser.close();

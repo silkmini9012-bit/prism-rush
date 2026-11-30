@@ -1,5 +1,5 @@
 import {
-  BALL_R, BOARD_Y, CELL, COLS, DANGER_Y, FLOOR_Y, GRID_ROWS, LAUNCH_X, LAUNCH_Y, ROWS_PER_LEVEL,
+  BALL_R, TRAIL_LEN, BOARD_Y, CELL, COLS, DANGER_Y, FLOOR_Y, GRID_ROWS, LAUNCH_X, LAUNCH_Y, ROWS_PER_LEVEL,
   SAFE_ROWS, TOP_Y, WORLD_H, WORLD_W,
 } from '../core/constants';
 import { BLOCK_SIZE, Game, blockLeft, blockTop } from '../core/game';
@@ -36,6 +36,8 @@ export const POPUP_COMBO = 1;
 export const POPUP_BANNER = 2;
 
 export interface HudInfo {
+  /** "next drop in N turns" labels indexed by N (0..3), pre-built so the frame loop never formats */
+  dropLabels: string[];
   best: number;
   levelLabel: string;
   bestLabel: string;
@@ -241,6 +243,17 @@ export class Renderer {
       const p = this.particles.spawn(PK.Ray, x, y, 0, 0, 0.22, 120, SPECTRUM[i]!);
       if (p) p.rot = a;
     }
+  }
+
+  /** P2-11 refraction flash: white core pop + spectral rings fanning out at the split point. */
+  refractFlash(x: number, y: number): void {
+    const P = this.particles;
+    for (let i = 0; i < 4; i++) {
+      P.spawn(PK.Spark, x, y, 0, 0, 0.16 + i * 0.03, 120 - i * 18, '#ffffff', BlockType.Prism);
+    }
+    for (let i = 0; i < SPECTRUM.length; i += 2) P.spawn(PK.Ring, x, y, 0, 0, 0.22 + i * 0.03, 50 + i * 14, SPECTRUM[i]!);
+    this.prismFlare(x, y);
+    this.flash(0.12);
   }
 
   /** Game over: every block bursts into shards, staggered by row. */
@@ -527,22 +540,33 @@ export class Renderer {
     g.globalCompositeOperation = 'lighter';
     g.lineCap = 'round';
     // tapered trails, batched by segment index: 7 strokes per colour total instead of 7 per ball
+    // ~0.4s of path (TRAIL_LEN samples) so the eye can follow where a shot went
+    const N = TRAIL_LEN;
     for (let pass = 0; pass < 2; pass++) {
       const temp = pass === 1;
       g.strokeStyle = temp ? LIVE.ballTemp : LIVE.ball;
-      for (let i = 1; i < 8; i++) {
-        const f = i / 8;
-        g.globalAlpha = 0.08 + f * 0.4;
-        g.lineWidth = BALL_R * 1.8 * f;
+      for (let i = 1; i <= N; i++) {
+        const f = i / N;
+        g.globalAlpha = 0.05 + f * f * 0.45;
+        g.lineWidth = BALL_R * (0.35 + 1.45 * f);
         g.beginPath();
         let any = false;
         for (const b of game.balls) {
           if (!b.active || b.temp !== temp) continue;
           const n = b.trailLen;
-          const k = i - (8 - n); // align newest segments across balls of different trail length
+          if (n === 0) continue;
+          if (i === N) {
+            // head segment: newest sample → interpolated ball position (no gap behind the ball)
+            const hi = ((b.trailHead - 1 + N) % N) * 2;
+            g.moveTo(b.trail[hi]!, b.trail[hi + 1]!);
+            g.lineTo(b.px + (b.x - b.px) * alpha, b.py + (b.y - b.py) * alpha);
+            any = true;
+            continue;
+          }
+          const k = i - (N - n); // align newest segments across balls of different trail length
           if (k < 1) continue;
-          const i0 = ((b.trailHead - n + k - 1 + 16) % 8) * 2;
-          const i1 = ((b.trailHead - n + k + 16) % 8) * 2;
+          const i0 = ((b.trailHead - n + k - 1 + 2 * N) % N) * 2;
+          const i1 = ((b.trailHead - n + k + 2 * N) % N) * 2;
           g.moveTo(b.trail[i0]!, b.trail[i0 + 1]!);
           g.lineTo(b.trail[i1]!, b.trail[i1 + 1]!);
           any = true;
@@ -729,12 +753,23 @@ export class Renderer {
       g.fillStyle = i < prog ? LIVE.accent : 'rgba(160,190,255,0.2)';
       g.fillRect(26 + i * 20, 88, 15, 5);
     }
+    // P2-10: pressure made visible right on the danger line
+    const pr = Math.max(0, Math.min(3, game.pressure));
+    const hot = pr <= 1;
+    g.textAlign = 'right';
+    g.textBaseline = 'bottom';
+    g.font = this.font(hot ? 24 : 21);
+    g.globalAlpha = hot ? 0.65 + 0.35 * Math.sin(this.time * 7) : 0.7;
+    g.fillStyle = hot ? DANGER : '#9fb8ff';
+    g.fillText(hud.dropLabels[pr] ?? '', WORLD_W - 14, DANGER_Y - 8);
+    g.globalAlpha = 1;
+    g.textBaseline = 'middle';
     if (hud.hint) {
       g.textAlign = 'center';
       g.font = `600 24px ${FONT}`;
       g.globalAlpha = 0.55 + 0.35 * Math.sin(this.time * 3);
       g.fillStyle = INK;
-      g.fillText(hud.hint, WORLD_W / 2, FLOOR_Y - 140);
+      g.fillText(hud.hint, WORLD_W / 2, DANGER_Y - 70);
       g.globalAlpha = 1;
     }
   }
