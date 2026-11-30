@@ -4,7 +4,14 @@ export const enum BlockType {
   Bomb = 2,
   Split = 3,
   Prism = 4,
+  /** stage 5: unbreakable, reflects perfectly; only a bomb blast removes it (LV5+) */
+  Mirror = 5,
+  /** stage 5: hp 2; while alive its 8 neighbours take damage but cannot break (LV7+) */
+  Shield = 6,
 }
+
+/** highest BlockType value (array sizes for colour / sprite tables) */
+export const BLOCK_TYPES = 7;
 
 export const BLOCK_HP: Record<BlockType, number> = {
   [BlockType.Normal]: 1,
@@ -12,6 +19,8 @@ export const BLOCK_HP: Record<BlockType, number> = {
   [BlockType.Bomb]: 1,
   [BlockType.Split]: 1,
   [BlockType.Prism]: 1,
+  [BlockType.Mirror]: 1,
+  [BlockType.Shield]: 2,
 };
 
 export interface Block {
@@ -73,6 +82,20 @@ export const enum Ev {
   Revive = 17,
   /** one ball destroyed ≥ PERFECT_CHAIN blocks without touching a wall */
   Perfect = 18,
+  /** PRISM OVERDRIVE began (v = seconds on the clock) */
+  FeverStart = 19,
+  /** fever ended (v = 1 timer ran out, 0 combo broke) */
+  FeverEnd = 20,
+  /** a ball bounced off a MIRROR */
+  MirrorBounce = 21,
+  /** a block was hit while protected by a SHIELD (v = damage now stored) */
+  Shielded = 22,
+  /** a SHIELD broke: protection lifted + 1-damage wave to its neighbours */
+  ShieldBreak = 23,
+  /** board was sparse: the next spawn filled empty cells (v = cells added) */
+  Refill = 24,
+  /** a mirror reached the danger row and shattered (no score, no game over) */
+  MirrorShatter = 25,
 }
 
 /** Reused event record. `type` decides which fields matter. */

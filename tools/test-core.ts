@@ -21,6 +21,7 @@ function check(name: string, cond: boolean, info = ''): void {
 function fresh(): Game {
   const g = new Game();
   g.reset('test-0');
+  g.densityFloor = 0; // hand-built sparse boards: no density-floor refill
   for (const b of g.grid) b.alive = false;
   return g;
 }
@@ -135,8 +136,8 @@ const alive = (g: Game) => g.grid.filter((b) => b.alive).length;
   const maxed = { ...L, revive: 1 };
   check('meta: maxed upgrade has no next cost', nextCost(maxed, 'revive') === null && buy(maxed, 1e9, 'revive') === null);
   check('meta: damage cost ladder 220/280/380/480', [0, 1, 2, 3].map((i) => nextCost({ ...L, damage: i }, 'damage')).join() === '220,280,380,480');
-  check('meta: shard formula √score·0.2 + rows·0.3 + lv', shardsForRun(10000, 10, 5) === 20 + 3 + 5 && shardsForRun(0, 0, 1) === 1);
-  check('meta: shardGain +8% per level (floored)', shardsForRun(10000, 10, 5, 4) === Math.floor(28 * 1.32));
+  check('meta: shard formula √score·0.13 + rows·0.3 + lv', shardsForRun(10000, 10, 5) === 13 + 3 + 5 && shardsForRun(0, 0, 1) === 1);
+  check('meta: shardGain +8% per level (floored)', shardsForRun(10000, 10, 5, 4) === Math.floor(21 * 1.32));
   const o = gameOptionsFrom({ ...L, startBalls: 3, comboWindow: 2, revive: 1, damage: 2, specialRate: 1 });
   check('meta: options map from levels', o.startBalls === 4 && Math.abs(o.comboWindowBonus - 0.16) < 1e-9 && o.revives === 1 && o.damageTiers === 2);
   check('meta: damage bonus only after thresholds (lv2, lv6)', damageBonus(2, 1) === 0 && damageBonus(2, 2) === 0.25 && damageBonus(2, 9) === 0.5 && damageBonus(1, 9) === 0.25);
@@ -212,7 +213,7 @@ const alive = (g: Game) => g.grid.filter((b) => b.alive).length;
 {
   const v1 = { best: 4170, totalDestroyed: 27, plays: 2, settings: { music: false, sfx: true, haptics: true } };
   const m = migrate(v1);
-  check('save: v1 → v2 keeps best/plays/destroyed/settings', m.v === 3 && m.best === 4170 && m.plays === 2 && m.totalDestroyed === 27 && m.settings.music === false && m.settings.theme === 'neon');
+  check('save: v1 → v2 keeps best/plays/destroyed/settings', m.v === 4 && m.best === 4170 && m.plays === 2 && m.totalDestroyed === 27 && m.settings.music === false && m.settings.theme === 'neon');
   check('save: garbage → defaults', JSON.stringify(migrate('nope')) === JSON.stringify(defaultSave()) && migrate(null).shards === 0);
   const bad = migrate({ shards: -5, upgrades: { damage: 99, startBalls: 'x' }, settings: { theme: 'hacker' }, daily: { records: { '20261130': { score: 9 }, evil: {} } } });
   check('save: clamps invalid values, drops bad keys', bad.shards === 0 && bad.upgrades.damage === 4 && bad.upgrades.startBalls === 0 && bad.settings.theme === 'neon' && Object.keys(bad.daily.records).join() === '20261130');
@@ -290,9 +291,10 @@ const alive = (g: Game) => g.grid.filter((b) => b.alive).length;
   g.fire(0.05, -1);
   for (let i = 0; i < 54; i++) g.step(); // 0.45s, straight up the middle, no bounce yet
   const b = g.balls.find((x) => x.active)!;
-  const n = b.trailLen;
-  const oi = ((b.trailHead - n + 32) % 16) * 2;
+  // the ring holds 24 samples (fever draws 1.5×); the normal trail draws the newest 16
+  const n = Math.min(16, b.trailLen);
+  const oi = ((b.trailHead - n + 48) % 24) * 2;
   const span = Math.hypot(b.x - b.trail[oi]!, b.y - b.trail[oi + 1]!) / 1500;
-  check('P2-9 trail spans ≥0.37s of flight (16 samples × 25ms)', n === 16 && span >= 0.37, `n=${n} span=${span.toFixed(3)}s`);
+  check('P2-9 trail spans ≥0.37s of flight (16 samples × 25ms)', n === 16 && b.trailLen >= 16 && span >= 0.37, `n=${n} span=${span.toFixed(3)}s`);
 }
 console.log(`\n${passed} checks passed`);

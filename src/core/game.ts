@@ -34,10 +34,20 @@ import {
   TOP_Y,
   PERFECT_CHAIN,
   TRAIL_EVERY,
-  TRAIL_LEN as TRAIL,
+  TRAIL_BUF as TRAIL,
   WORLD_W,
+  FEVER_BASE,
+  FEVER_COMBO,
+  FEVER_EXTEND,
+  FEVER_HI_COMBO,
+  FEVER_MAX,
+  FEVER_MULT,
+  FEVER_MULT_HI,
+  DENSITY_FLOOR,
+  REFILL_DEPTH,
+  REFILL_ROWS,
 } from './constants';
-import { generateRow, levelParams } from './generator';
+import { generateFill, generateRow, levelParams } from './generator';
 import { CellLog } from './daily';
 import { GameOptions, NEUTRAL_OPTIONS, damageBonus } from './meta';
 import { Ball, Block, BlockType, Ev, GameEvent, Phase } from './types';
@@ -88,6 +98,25 @@ export class Game {
   /** simulated seconds of play this run (excludes pause / menus) — submitted as duration_ms */
   elapsed = 0;
   fastForward = false;
+
+  // ───── PRISM OVERDRIVE (fever) ─────
+  /** fever is running */
+  fever = false;
+  /** sim seconds left on the fever clock */
+  feverLeft = 0;
+  /** sim seconds since this fever started (FEVER_MAX caps it) */
+  feverAge = 0;
+  /** the clock's value when it was last set/extended (HUD bar = feverLeft / feverSpan) */
+  feverSpan = FEVER_BASE;
+  /** run stats */
+  fevers = 0;
+  feverPoints = 0;
+  /** density floor: the next spawn tops up the board */
+  refillPending = false;
+  /** occupancy threshold for the refill (tests that hand-build sparse boards set 0) */
+  densityFloor = DENSITY_FLOOR;
+  mirrorsBroken = 0;
+  shieldsBroken = 0;
 
   private toFire = 0;
   private fireTimer = 0;
@@ -164,6 +193,15 @@ export class Game {
     this.turnTime = 0;
     this.elapsed = 0;
     this.fastForward = false;
+    this.fever = false;
+    this.feverLeft = 0;
+    this.feverAge = 0;
+    this.feverSpan = FEVER_BASE;
+    this.fevers = 0;
+    this.feverPoints = 0;
+    this.refillPending = false;
+    this.mirrorsBroken = 0;
+    this.shieldsBroken = 0;
     this.pressure = levelParams(1).pressure;
     for (let i = 0; i < START_ROWS; i++) this.descend(false);
     this.descendT = 0;
@@ -179,12 +217,43 @@ export class Game {
     return n;
   }
 
-  /** Lowest occupied row index, -1 if board empty. */
+  /** Lowest occupied row index, -1 if board empty. Mirrors don't count (they can't be cleared by aiming). */
   lowestRow(): number {
     for (let r = GRID_ROWS - 1; r >= 0; r--) {
-      for (let c = 0; c < COLS; c++) if (this.cell(r, c).alive) return r;
+      for (let c = 0; c < COLS; c++) { const b = this.cell(r, c); if (b.alive && b.type !== BlockType.Mirror) return r; }
     }
     return -1;
+  }
+
+  /** Share of the safe area filled by breakable blocks (mirrors excluded), 0..1. */
+  occupancy(): number {
+    let n = 0;
+    for (let r = 0; r < SAFE_ROWS; r++) {
+      for (let c = 0; c < COLS; c++) { const b = this.cell(r, c); if (b.alive && b.type !== BlockType.Mirror) n++; }
+    }
+    return n / (SAFE_ROWS * COLS);
+  }
+
+  /** A live SHIELD sits in one of the 8 neighbours (shields and mirrors are never protected). */
+  isProtected(row: number, col: number): boolean {
+    const t = this.cell(row, col).type;
+    if (t === BlockType.Shield || t === BlockType.Mirror) return false;
+    for (let dr = -1; dr <= 1; dr++) {
+      const r = row + dr;
+      if (r < 0 || r >= GRID_ROWS) continue;
+      for (let dc = -1; dc <= 1; dc++) {
+        const c = col + dc;
+        if ((dr === 0 && dc === 0) || c < 0 || c >= COLS) continue;
+        const n = this.cell(r, c);
+        if (n.alive && n.type === BlockType.Shield) return true;
+      }
+    }
+    return false;
+  }
+
+  /** current score multiplier (fever ×2, ×3 from combo 9) */
+  get scoreMult(): number {
+    return this.fever ? (this.combo >= FEVER_HI_COMBO ? FEVER_MULT_HI : FEVER_MULT) : 1;
   }
 
   canFire(): boolean {
@@ -216,6 +285,7 @@ export class Game {
     this.destroyedThisTurn = 0;
     this.combo = 0;
     this.comboTimer = 0;
+    if (this.fever) this.endFever(0);
     this.turnTime = 0;
     this.fastForward = false;
     this.turn++;
@@ -259,7 +329,16 @@ export class Game {
     // combo window
     if (this.comboTimer > 0) {
       this.comboTimer -= dt;
-      if (this.comboTimer <= 0) this.combo = 0;
+      if (this.comboTimer <= 0) {
+        this.combo = 0;
+        if (this.fever) this.endFever(0); // combo broke → overdrive ends at once
+      }
+    }
+    // fever clock
+    if (this.fever) {
+      this.feverAge += dt;
+      this.feverLeft -= dt;
+      if (this.feverLeft <= 1e-9 || this.feverAge >= FEVER_MAX - 1e-9) this.endFever(1);
     }
     // bomb chain
     if (this.fuses > 0) {
@@ -383,6 +462,7 @@ export class Game {
       }
     }
     if (best < 0) return;
+    const mvx = ball.vx, mvy = ball.vy; // pre-bounce velocity (mirror reflection uses it)
     ball.x += nx * bestPen;
     ball.y += ny * bestPen;
     const vn = ball.vx * nx + ball.vy * ny;
@@ -395,6 +475,15 @@ export class Game {
     const blk = this.grid[best]!;
     const row = (best / COLS) | 0;
     const col = best % COLS;
+    if (blk.type === BlockType.Mirror) {
+      // MIRROR: perfect reflection off the face (axis normal, angle in = angle out), no damage
+      ball.vx = mvx; ball.vy = mvy;
+      if (Math.abs(nx) >= Math.abs(ny)) { if (ball.vx * nx < 0) ball.vx = -ball.vx; }
+      else if (ball.vy * ny < 0) ball.vy = -ball.vy;
+      blk.flash = 0.12;
+      this.emit(Ev.MirrorBounce, ball.x, ball.y, 0, BlockType.Mirror);
+      return;
+    }
     if (blk.type === BlockType.Prism && blk.hp > 0) {
       // signature: the ball refracts into two at ±14° around its reflected heading
       const vx = ball.vx, vy = ball.vy;
@@ -431,14 +520,35 @@ export class Game {
 
   private damage(row: number, col: number, amount: number, hx: number, hy: number): void {
     const blk = this.cell(row, col);
-    if (!blk.alive || blk.hp <= 0) return;
-    blk.hp -= amount;
+    if (!blk.alive || blk.type === BlockType.Mirror) return; // mirrors only fall to a blast
     blk.flash = 0.09;
+    if (this.isProtected(row, col)) {
+      // SHIELD aura: damage is stored (hp can reach 0) but the block cannot break yet
+      blk.hp = Math.max(0, blk.hp - amount);
+      this.emit(Ev.Shielded, hx, hy, blk.hp, blk.type);
+      return;
+    }
+    blk.hp -= amount;
     if (blk.hp > 0) {
       this.emit(Ev.Hit, hx, hy, blk.hp, blk.type);
       return;
     }
     this.destroy(row, col);
+  }
+
+  private startFever(): void {
+    this.fever = true;
+    this.feverAge = 0;
+    this.feverLeft = FEVER_BASE;
+    this.feverSpan = FEVER_BASE;
+    this.fevers++;
+    this.emit(Ev.FeverStart, WORLD_W / 2, (TOP_Y + FLOOR_Y) / 2, FEVER_BASE);
+  }
+
+  private endFever(timedOut: number): void {
+    this.fever = false;
+    this.feverLeft = 0;
+    this.emit(Ev.FeverEnd, WORLD_W / 2, (TOP_Y + FLOOR_Y) / 2, timedOut);
   }
 
   private destroy(row: number, col: number): void {
@@ -453,6 +563,8 @@ export class Game {
     this.destroyedThisTurn++;
     if (blk.type === BlockType.Prism) this.prismsDestroyed++;
     else if (blk.type === BlockType.Bomb) this.bombsDestroyed++;
+    else if (blk.type === BlockType.Mirror) this.mirrorsBroken++;
+    else if (blk.type === BlockType.Shield) this.shieldsBroken++;
     {
       const li = (blk.rowId % LOG_ROWS) * COLS + col;
       this.rowLog[li] = blk.type === BlockType.Normal || blk.type === BlockType.Tough ? CellLog.Broken : CellLog.BrokenSpecial;
@@ -464,7 +576,14 @@ export class Game {
     else this.combo = 1;
     this.comboTimer = COMBO_WINDOW + this.opts.comboWindowBonus;
     if (this.combo > this.maxCombo) this.maxCombo = this.combo;
-    const pts = blk.maxHp * POINTS_PER_HP * this.combo;
+    if (this.fever) {
+      // the combo keeps running → extend, never past FEVER_MAX from the start
+      const next = Math.min(this.feverLeft + FEVER_EXTEND, FEVER_MAX - this.feverAge);
+      if (next > this.feverLeft) { this.feverLeft = next; this.feverSpan = Math.max(this.feverSpan, next); }
+    } else if (this.combo >= FEVER_COMBO) this.startFever();
+    const base = blk.maxHp * POINTS_PER_HP * this.combo;
+    const pts = base * this.scoreMult;
+    if (pts > base) this.feverPoints += pts - base;
     this.score += pts;
     this.emit(Ev.Destroy, cx, cy, pts, blk.type);
     if (this.combo >= 2) this.emit(Ev.Combo, cx, cy, this.combo);
@@ -475,11 +594,22 @@ export class Game {
     } else if (blk.type === BlockType.Bomb) {
       this.emit(Ev.Explode, cx, cy, 0);
       this.detonate(row, col);
+    } else if (blk.type === BlockType.Shield) {
+      // protection lifts, then a 1-damage wave hits every neighbour (stored damage now counts)
+      this.emit(Ev.ShieldBreak, cx, cy, 0, BlockType.Shield);
+      for (let dr = -1; dr <= 1; dr++) {
+        for (let dc = -1; dc <= 1; dc++) {
+          const r = row + dr, c = col + dc;
+          if ((dr === 0 && dc === 0) || r < 0 || c < 0 || r >= GRID_ROWS || c >= COLS) continue;
+          const n = this.cell(r, c);
+          if (n.alive && n.type !== BlockType.Mirror) this.damage(r, c, 1, c * CELL + CELL / 2, BOARD_Y + r * CELL + CELL / 2);
+        }
+      }
     }
 
-    // row cleared?
+    // row cleared? (mirrors don't hold a row open)
     let any = false;
-    for (let c = 0; c < COLS; c++) if (this.cell(row, c).alive) { any = true; break; }
+    for (let c = 0; c < COLS; c++) { const b = this.cell(row, c); if (b.alive && b.type !== BlockType.Mirror) { any = true; break; } }
     if (!any) {
       this.rowsCleared++;
       const inFlight = this.activeBallCount();
@@ -506,14 +636,17 @@ export class Game {
         if ((dr === 0 && dc === 0) || r < 0 || c < 0 || r >= GRID_ROWS || c >= COLS) continue;
         const n = this.cell(r, c);
         if (!n.alive || n.fuse >= 0) continue;
-        if (n.type === BlockType.Bomb) {
+        if (n.type === BlockType.Mirror) {
+          this.destroy(r, c); // the only way a mirror breaks
+        } else if (n.type === BlockType.Bomb && !this.isProtected(r, c)) {
+          // (a shield-protected bomb only stores the hit below — it never chains)
           n.fuse = BOMB_CHAIN_DELAY;
           n.flash = BOMB_CHAIN_DELAY + 0.05;
           this.fuses++;
           // the chained bomb itself dies when its fuse runs out (scored then)
         } else {
           const cx = c * CELL + CELL / 2, cy = BOARD_Y + r * CELL + CELL / 2;
-          this.damage(r, c, n.hp, cx, cy);
+          this.damage(r, c, Math.max(1, n.hp), cx, cy);
         }
       }
     }
@@ -534,7 +667,10 @@ export class Game {
     }
     this.combo = 0;
     this.comboTimer = 0;
+    if (this.fever) this.endFever(0);
     this.fastForward = false;
+    // density floor: a sparse board gets its empty top cells topped up on the next spawn
+    if (this.occupancy() < this.densityFloor) this.refillPending = true;
     // Rule: a turn that destroyed nothing drops the board. Pressure clock (see README) also
     // drops it every few turns so a run stays 2–3 minutes; an empty board refills immediately.
     let drop = this.destroyedThisTurn === 0;
@@ -582,10 +718,45 @@ export class Game {
       b.type = t as BlockType;
       b.hp = b.maxHp = this.hpBuf[c]!;
     }
+    // a mirror that reaches the danger row shatters harmlessly (it is not part of the stack)
+    for (let c = 0; c < COLS; c++) {
+      const b = this.cell(SAFE_ROWS, c);
+      if (b.alive && b.type === BlockType.Mirror) {
+        b.alive = false;
+        this.emit(Ev.MirrorShatter, c * CELL + CELL / 2, BOARD_Y + SAFE_ROWS * CELL + CELL / 2, 0, BlockType.Mirror);
+      }
+    }
+    if (animate && this.refillPending) {
+      this.refillPending = false;
+      this.refill(id);
+    }
     if (animate) {
       this.descendT = 1;
       this.emit(Ev.Descend, WORLD_W / 2, BOARD_Y, 0);
     }
+  }
+
+  /** Density floor: fill empty cells of rows 1..REFILL_DEPTH-1 from REFILL_ROWS seeded filler rows. */
+  private refill(id: number): void {
+    let added = 0;
+    for (let k = 0; k < REFILL_ROWS; k++) {
+      const r = 1 + k;
+      if (r >= REFILL_DEPTH) break;
+      generateFill(this.seed, id, k, this.level, this.rowBuf, this.hpBuf);
+      for (let c = 0; c < COLS; c++) {
+        const t = this.rowBuf[c]!;
+        const b = this.cell(r, c);
+        if (t < 0 || b.alive) continue;
+        b.alive = true;
+        b.type = t as BlockType;
+        b.hp = b.maxHp = this.hpBuf[c]!;
+        b.flash = 0;
+        b.fuse = -1;
+        this.rowLog[(b.rowId % LOG_ROWS) * COLS + c] = CellLog.Alive;
+        added++;
+      }
+    }
+    if (added > 0) this.emit(Ev.Refill, WORLD_W / 2, BOARD_Y + CELL, added);
   }
 
   /**

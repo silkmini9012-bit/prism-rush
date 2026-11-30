@@ -14,12 +14,12 @@ grant all on results to authenticated, anon;
 insert into results select 'trigger creates profiles', count(*) = 3 from public.profiles;
 insert into results select 'nickname collision gets suffix', exists (select 1 from public.profiles where nickname = 'alice-2');
 insert into results select 'guest gets Guest- nickname', exists (select 1 from public.profiles where nickname like 'Guest-%');
-insert into results select 'cap(1, 20s) = 1600', public.max_score_for(1, 20000) = 1600;
+insert into results select 'cap(1, 20s) = 3600', public.max_score_for(1, 20000) = 3600;
 -- parity with src/core/verify.ts maxScoreFor (values computed by the TS implementation)
 insert into results select 'cap parity with verify.ts (5 points)',
-  public.max_score_for(10, 180000) = 280063 and public.max_score_for(33, 600000) = 4931729 and
-  public.max_score_for(7, 75000) = 101835 and public.max_score_for(1, 20000) = 1600 and
-  public.max_score_for(150, 3600000) = 202935021;
+  public.max_score_for(10, 180000) = 617003 and public.max_score_for(33, 600000) = 13850931 and
+  public.max_score_for(7, 75000) = 169756 and public.max_score_for(1, 20000) = 3600 and
+  public.max_score_for(150, 3600000) = 862147887;
 
 set role authenticated;
 select set_config('test.uid', '00000000-0000-4000-8000-000000000001', false);

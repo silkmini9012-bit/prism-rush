@@ -100,7 +100,7 @@ export function damageBonus(tiers: number, gameLevel: number): number {
  * v1.1.0 used floor(score/40)+rows·3+lv·5 → bot earned ~800–2300/run and maxed the Lab in ~6 runs,
  * because score grows super-linearly with level (hp tiers × combo). √ compresses that growth.
  */
-export const SHARD_SCORE_K = 0.2;
+export const SHARD_SCORE_K = 0.13;
 export const SHARD_ROW = 0.3;
 export const SHARD_LEVEL = 1;
 

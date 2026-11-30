@@ -18,10 +18,10 @@ function check(name: string, cond: boolean, info = ''): void {
   const enKeys = Object.keys(en).sort(), koKeys = Object.keys(ko).sort();
   check('i18n: ko has exactly the en keys', JSON.stringify(enKeys) === JSON.stringify(koKeys));
   // allowed Latin in ko: the brand, the LV abbreviation shared with the HUD, the version prefix
-  const ALLOWED = /PRISM RUSH|LV|v(?=\{v\})/g;
+  const ALLOWED = /PRISM RUSH|PRISM OVERDRIVE|LV|v(?=\{v\})/g;
   const offenders = Object.entries(ko).filter(([, v]) => /[A-Za-z]/.test(v.replace(ALLOWED, '').replace(/\{[a-z]+\}/gi, '')));
   check('i18n: no untranslated English left in the ko dictionary', offenders.length === 0, JSON.stringify(offenders));
-  const hangulless = Object.entries(ko).filter(([k, v]) => !/[가-힣]/.test(v) && !['title', 'level', 'version', 'tutStep', 'cost'].includes(k));
+  const hangulless = Object.entries(ko).filter(([k, v]) => !/[가-힣]/.test(v) && !['title', 'level', 'version', 'tutStep', 'cost', 'feverBanner', 'mp_level', 'mp_combo'].includes(k));
   check('i18n: every ko string (except brand/number templates) contains Hangul', hangulless.length === 0, JSON.stringify(hangulless));
   const broken = Object.entries(ko).filter(([, v]) => /�|그레퍼|\?\?/.test(v));
   check('i18n: no mojibake / garbled words (e.g. 그레퍼)', broken.length === 0, JSON.stringify(broken));

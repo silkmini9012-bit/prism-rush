@@ -132,6 +132,8 @@ jobs:
           "$BT/aapt2" dump badging "$APK" | tee badging.txt | grep -E "^package:|targetSdkVersion|^sdkVersion|uses-permission" || true
           grep -q "name='com.silkmini.prismrush'" badging.txt
           TSDK=$(sed -n "s/^targetSdkVersion:'\([0-9]*\)'/\1/p" badging.txt); echo "targetSdk=$TSDK"; [ "$TSDK" -ge 35 ]
+          # stage 5: haptics plugin's VIBRATE must survive the manifest merge (combo haptic rhythm)
+          grep -q "uses-permission: name='android.permission.VIBRATE'" badging.txt || { echo "::error::VIBRATE permission missing from the merged manifest"; exit 1; }
           if grep -E "uses-permission: name='android.permission.(CAMERA|RECORD_AUDIO|ACCESS_(FINE|COARSE|BACKGROUND)_LOCATION|READ_|WRITE_EXTERNAL|READ_CONTACTS|SEND_SMS|CALL_PHONE|POST_NOTIFICATIONS|BLUETOOTH)" badging.txt; then
             echo "::error::dangerous permission present"; exit 1; fi
           echo "store checks passed"

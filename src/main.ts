@@ -14,7 +14,13 @@ import { lang, StrKey, t } from './ui/i18n';
 import type { Settings } from './ui/storage';
 import { storageOk } from './ui/storage';
 import { Progress, RunMode } from './ui/progress';
-import { buzz, hideNativeSplash, initPlatform, setHaptics, shareText } from './platform/platform';
+import * as platform from './platform/platform';
+import { buzz, exitApp, hideNativeSplash, initPlatform, isNative, onAppState, onBackButton, previewHaptics, setHaptics, shareText } from './platform/platform';
+import { comboBuzz } from './core/haptics';
+import { comboSemis } from './audio/scale';
+import { BackStack, BackState } from './ui/backStack';
+import { takeTip, TipId } from './core/save';
+import { topModal } from './ui/screens';
 import { createBackend } from './platform/backend';
 import { QualityGovernor } from './core/quality';
 import { WELCOME_SEED } from './core/generator';
@@ -58,8 +64,8 @@ function applyVisualSettings(): void {
 }
 applyVisualSettings();
 
-/** destroy pitch per block colour (semitones): normal 0, tough −3, bomb −7, split +5, prism +9 */
-const DESTROY_SEMIS = [0, -3, -7, 5, 9];
+/** destroy pitch per block colour (semitones): normal 0, tough −3, bomb −7, split +5, prism +9, mirror +12, shield −5 */
+const DESTROY_SEMIS = [0, -3, -7, 5, 9, 12, -5];
 const PERFECT_SLOWMO = 0.06;
 
 // ───── FTUE tutorial state ─────
@@ -85,9 +91,9 @@ let lastCard = '';
 let sidesDirty = true;
 let countdownT = 0;
 let pendingBest = false;
-const aim: AimState = { active: false, dx: 0, dy: -1 };
+const aim: AimState = { active: false, dx: 0, dy: -1, hover: false };
 const tmp = { x: 0, y: 0 };
-const hud: HudInfo = { dropLabels: [0, 1, 2, 3].map((n) => n <= 1 ? t('dropNext') : t('dropIn', { n })), best: data.best, levelLabel: t('level'), bestLabel: t('best'), hint: '' };
+const hud: HudInfo = { dropLabels: [0, 1, 2, 3].map((n) => n <= 1 ? t('dropNext') : t('dropIn', { n })), best: data.best, levelLabel: t('level'), bestLabel: t('best'), hint: '', feverLabel: t('fever') };
 
 let account: Account | null = null;
 let accountUi: AccountScreens | null = null;
@@ -254,6 +260,8 @@ function startRun(m: RunMode): void {
   renderer.particles.clear();
   renderer.hideBlocks = false;
   renderer.displayScore = 0;
+  renderer.setFever(false);
+  renderer.feverA = 0;
   acc = 0;
   hitstop = 0;
   slowmo = 0;
@@ -295,11 +303,15 @@ function abandonRun(): void {
   screens.showRevive(false);
 }
 
-function setPaused(p: boolean): void {
+function setPaused(p: boolean, auto = false): void {
   if (p && state === 'play') {
     state = 'paused';
     aim.active = false;
-    screens.showPause(true);
+    aim.hover = false;
+    pointerId = -1;
+    // auto-pause (app backgrounded / screen off): the card says so, and only Resume continues —
+    // no tap on the board can fire on return
+    screens.showPause(true, auto ? t('autoPaused') : '');
     audio.duck(true); // −8 dB, music keeps going
   } else if (!p && state === 'paused') {
     state = 'play';
@@ -381,9 +393,11 @@ function startDying(): void {
   state = 'dying';
   dyingT = 0;
   aim.active = false;
+  aim.hover = false;
+  renderer.setFever(false);
   audio.gameOver();
   audio.filterDown(); // music sweeps down under the shatter, then stops
-  buzz('heavy');
+  buzz('success', true); // game over always lands, even right after a destroy buzz
   renderer.addTrauma(0.9);
   renderer.flash(1);
   renderer.shatterAll(game);
@@ -444,10 +458,13 @@ async function submitRun(show: boolean): Promise<void> {
 
 function applySettings(s: Settings): void {
   const themeChanged = s.theme !== data.settings.theme;
+  const hapticsChanged = s.haptics !== data.settings.haptics;
   data.settings = s;
   audio.setMusic(s.music);
   audio.setSfx(s.sfx);
-  setHaptics(s.haptics);
+  // picking a vibration level plays one short sample of it (Off stays silent)
+  if (hapticsChanged) previewHaptics(s.haptics);
+  else setHaptics(s.haptics);
   if (themeChanged) renderer.setTheme(themeById(s.theme));
   applyVisualSettings();
   progress.persist();
@@ -485,13 +502,23 @@ function updateAim(clientX: number, clientY: number): void {
 canvas.addEventListener('pointerdown', (e) => {
   audio.unlock();
   if (state !== 'play' || pointerId !== -1) return;
+  aim.hover = false;
   pointerId = e.pointerId;
   canvas.setPointerCapture(e.pointerId);
   updateAim(e.clientX, e.clientY);
 });
 canvas.addEventListener('pointermove', (e) => {
-  if (e.pointerId !== pointerId || state !== 'play') return;
-  updateAim(e.clientX, e.clientY);
+  if (state !== 'play') return;
+  if (e.pointerId === pointerId) { updateAim(e.clientX, e.clientY); return; }
+  // desktop: a mouse hovering with no button down previews the shot (guide + aim-point ring).
+  // Touch/pen never hover, so phones are unaffected.
+  if (pointerId === -1 && e.pointerType === 'mouse' && e.buttons === 0) {
+    updateAim(e.clientX, e.clientY);
+    aim.hover = aim.active;
+  }
+});
+canvas.addEventListener('pointerleave', (e) => {
+  if (e.pointerType === 'mouse' && pointerId === -1) { aim.active = false; aim.hover = false; }
 });
 const release = (e: PointerEvent, cancel: boolean): void => {
   if (e.pointerId !== pointerId) return;
@@ -504,6 +531,7 @@ const release = (e: PointerEvent, cancel: boolean): void => {
     tutorialFired();
   }
   aim.active = false;
+  aim.hover = false;
 };
 canvas.addEventListener('pointerup', (e) => release(e, false));
 canvas.addEventListener('pointercancel', (e) => release(e, true));
@@ -511,20 +539,95 @@ window.addEventListener('pointerdown', () => audio.unlock(), { capture: true });
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' || e.key === 'p') setPaused(state === 'play');
 });
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden) {
-    progress.persist();
-    setPaused(true);
-    audio.suspend();
-  } else {
-    audio.resume();
-    last = performance.now();
+/** app left (home button, screen off, tab hidden) → save + auto-pause; back → no auto-resume */
+function appHidden(): void {
+  progress.persist();
+  setPaused(true, true);
+  audio.suspend();
+}
+function appShown(): void {
+  audio.resume();
+  last = performance.now();
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) appHidden(); else appShown(); });
+onAppState((active) => { if (active) appShown(); else appHidden(); });
+
+// ───────────────────────────── back button (Android hardware / browser history) ─────────────────────────────
+
+const back = new BackStack();
+let exitArmed = 0;
+let guardPushed = false;
+/** we popped our own stale guard (back on the hub) — swallow that popstate */
+let ignorePop = false;
+
+function backCtxState(): BackState {
+  return state;
+}
+
+let exitCalls = 0;
+/** `native` override = debug/e2e only (exercise the Android rules in a browser) */
+function handleBack(native = isNative): 'handled' | 'pass' {
+  const m = topModal();
+  const a = back.decide({ state: backCtxState(), modal: m ? m.id : null, native, now: performance.now() });
+  switch (a.kind) {
+    case 'close': audio.click(); m?.close(); break;
+    case 'pause': setPaused(true); break;
+    case 'resume': audio.click(); setPaused(false); break;
+    case 'home': audio.click(); abandonRun(); goTitle(); break;
+    case 'armExit': exitArmed++; screens.toast(t('exitArm'), 2000); break;
+    case 'exit': exitCalls++; exitApp(); break;
+    case 'pass': return 'pass';
+    case 'ignore': break;
   }
+  return 'handled';
+}
+
+/** web: keep one guard history entry while a back press would be handled in-app */
+function syncBackGuard(): void {
+  if (isNative) return;
+  const m = topModal();
+  const want = BackStack.handles(backCtxState(), m ? m.id : null, false);
+  if (want && !guardPushed) {
+    history.pushState({ prism: 1 }, '');
+    guardPushed = true;
+  } else if (!want && guardPushed && !ignorePop) {
+    // back on the hub with nothing open: drop our guard so the browser's back leaves right away
+    guardPushed = false;
+    ignorePop = true;
+    history.back();
+  }
+}
+window.addEventListener('popstate', () => {
+  if (isNative) return;
+  if (ignorePop) { ignorePop = false; return; }
+  if (!guardPushed) return; // hub: the browser's back just passes through
+  guardPushed = false;
+  handleBack();
+  syncBackGuard();
 });
+onBackButton(() => { handleBack(); });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 // landscape on a touch device → the CSS "rotate to portrait" overlay shows; pause the run
 const landscape = window.matchMedia('(orientation: landscape) and (max-height: 520px) and (hover: none)');
 landscape.addEventListener('change', (e) => { if (e.matches) setPaused(true); });
+
+// ───────────────────────────── one-time tips ─────────────────────────────
+
+const TIP_KEY: Record<TipId, StrKey> = { fever: 'tipFever', mirror: 'tipMirror', shield: 'tipShield' };
+function showTip(id: TipId): void {
+  if (!takeTip(data, id)) return;
+  progress.persist();
+  screens.tip(t(TIP_KEY[id]), 3600);
+}
+/** first MIRROR / SHIELD on the board → its tip (cheap scan, only on descend / run start) */
+function scanGimmickTips(): void {
+  if (data.tips.length === 3) return;
+  for (const b of game.grid) {
+    if (!b.alive) continue;
+    if (b.type === BlockType.Mirror) showTip('mirror');
+    else if (b.type === BlockType.Shield) showTip('shield');
+  }
+}
 
 // ───────────────────────────── events → juice ─────────────────────────────
 
@@ -542,14 +645,46 @@ function handleEvents(): void {
         renderer.sparks(e.x, e.y, BlockType.Normal, 2);
         break;
       case Ev.Hit:
-        audio.hitMaterial(e.kind, Math.min(12, game.combo * 2));
+        audio.hitMaterial(e.kind, comboSemis(game.combo, game.fever));
         renderer.sparks(e.x, e.y, e.kind, 3);
         renderer.addTrauma(0.04);
+        break;
+      case Ev.Shielded:
+        // protected block: damage is stored, gold sparks say "not yet"
+        audio.hitMaterial(BlockType.Shield, comboSemis(game.combo, game.fever));
+        renderer.sparks(e.x, e.y, BlockType.Shield, 3);
+        break;
+      case Ev.ShieldBreak:
+        audio.shieldBreak();
+        renderer.ring(e.x, e.y, 200, TYPE_CSS[BlockType.Shield], 0.4);
+        renderer.addTrauma(0.2);
+        buzz('medium');
+        break;
+      case Ev.MirrorBounce:
+        audio.glint();
+        renderer.mirrorGlint(e.x, e.y);
+        break;
+      case Ev.MirrorShatter:
+        renderer.burst(e.x, e.y, BlockType.Mirror, 0.8);
+        audio.destroy(false, 9);
+        break;
+      case Ev.FeverStart:
+        // PRISM OVERDRIVE: banner 0.6 s + stinger + one heavy buzz; first ever → one-line tip
+        renderer.setFever(true);
+        renderer.popup(WORLD_W / 2, 520, FEVER_TXT, '#ffffff', 58, 0.6, true, POPUP_BANNER);
+        renderer.punch();
+        audio.fever();
+        buzz('heavy');
+        showTip('fever');
+        break;
+      case Ev.FeverEnd:
+        renderer.setFever(false); // 0.3 s fade-out
+        audio.feverEnd();
         break;
       case Ev.Destroy: {
         const combo = Math.max(1, game.combo);
         audio.destroy(false, DESTROY_SEMIS[e.kind] ?? 0);
-        buzz('light');
+        buzz(comboBuzz(combo)); // haptic rhythm: 1–2 light, 3–4 medium, 5+ heavy (gated)
         renderer.burst(e.x, e.y, e.kind, 0.8 + combo * 0.06);
         renderer.addTrauma(0.1 + combo * 0.02);
         renderer.popup(e.x, e.y - 10, `+${e.v}`, TYPE_CSS[e.kind], 26, 0.6);
@@ -562,7 +697,7 @@ function handleEvents(): void {
         break;
       }
       case Ev.Combo:
-        audio.combo(e.v);
+        audio.combo(e.v, game.fever);
         if (e.v === 3 || e.v === 5 || e.v === 7 || e.v === COMBO_MAX) {
           renderer.punch();
           renderer.addTrauma(0.15);
@@ -582,6 +717,7 @@ function handleEvents(): void {
       case Ev.PrismSplit:
         audio.refract();
         renderer.refractFlash(e.x, e.y);
+        buzz('success');
         tutorialSplit();
         break;
       case Ev.Perfect:
@@ -589,7 +725,7 @@ function handleEvents(): void {
         renderer.edgeSweep();
         renderer.popup(WORLD_W / 2, 360, t('perfect'), '#ffffff', 58, 0.9, true, POPUP_COMBO);
         slowmo = Math.max(slowmo, PERFECT_SLOWMO);
-        audio.combo(9);
+        audio.combo(9, game.fever);
         buzz('medium');
         break;
       case Ev.SplitGain:
@@ -615,6 +751,10 @@ function handleEvents(): void {
         break;
       case Ev.Descend:
         renderer.addTrauma(0.12);
+        scanGimmickTips();
+        break;
+      case Ev.Refill:
+        renderer.ring(e.x, e.y, 300, LIVE.accent, 0.35);
         break;
       case Ev.FastForward:
         renderer.popup(WORLD_W / 2, FLOOR_Y - 80, `▶▶ ${t('speedUp')}`, '#9fb8ff', 28, 1.0);
@@ -668,6 +808,16 @@ if (debug) {
     quality,
     get tutStep() { return tutStep; },
     get tutText() { return document.querySelector('[data-testid=tut-text]')?.textContent ?? ''; },
+    get buzzes() { return platform.buzzCount; },
+    get lastBuzz() { return platform.lastBuzz; },
+    get exitArmed() { return exitArmed; },
+    get guard() { return guardPushed; },
+    aim,
+    back: () => handleBack(),
+    backNative: () => handleBack(true),
+    get exitCalls() { return exitCalls; },
+    notice: (m: string) => screens.notice(m, 4000),
+    autoPause: () => appHidden(),
     set freeze(v: boolean) { frozen = v; },
   };
 }
@@ -723,6 +873,8 @@ function frame(now: number): void {
     renderer.update(rawDt);
   }
 
+  renderer.tickScore(game.score, rawDt);
+  syncBackGuard();
   const rmode: Mode = state === 'title' || state === 'boot' ? 'title' : state === 'play' || state === 'paused' || state === 'revive' ? 'play' : 'over';
   const alpha = state === 'play' ? acc / PHYS_DT : 1;
   renderer.draw(game, alpha, rmode, aim, hud);
@@ -785,4 +937,5 @@ window.setTimeout(() => {
   if (launch.chest > 0) screens.showChest(launch.chest, launch.chestDay);
 }, 900);
 
+const FEVER_TXT = t('feverBanner');
 const COMBO_TXT: string[] = Array.from({ length: COMBO_MAX + 1 }, (_, i) => `${t('combo')} ×${i}`);

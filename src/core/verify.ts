@@ -4,9 +4,9 @@
 export const MIN_DURATION_MS = 20_000;
 export const MAX_LEVEL = 200;
 /** cap = CAP_K × level^CAP_P × max(1, minutes)^CAP_T (see tools/bounds.ts for the fit) */
-export const CAP_K = 1600;
-export const CAP_P = 2.1;
-export const CAP_T = 0.3;
+export const CAP_K = 3600;
+export const CAP_P = 1.9;
+export const CAP_T = 0.7;
 
 export type RunMode = 'daily' | 'casual';
 

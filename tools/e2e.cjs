@@ -46,8 +46,8 @@ async function forceGameOver(page) {
     await p.goto(URL); await p.waitForTimeout(1300);
     const best = await p.locator('.title-best').textContent();
     ok('v1 save migrated (best 4,170 kept)', /4,170/.test(best || ''), best);
-    const v3 = await p.evaluate(() => JSON.parse(localStorage.getItem('prismrush.v3') || '{}'));
-    ok('v1 → v3 written with music=false preserved, veteran skips tutorial', v3.v === 3 && v3.settings && v3.settings.music === false && v3.tutorialDone === true);
+    const v3 = await p.evaluate(() => JSON.parse(localStorage.getItem('prismrush.v4') || '{}'));
+    ok('v1 → v4 written with music=false preserved, veteran skips tutorial', v3.v === 4 && v3.settings && v3.settings.music === false && v3.tutorialDone === true);
     await ctx.close();
   }
 
@@ -133,8 +133,8 @@ async function forceGameOver(page) {
   await forceGameOver(page);
   const earned = Number(await page.locator('.over-shards').getAttribute('data-final'));
   const after = await page.evaluate(() => window.__prism.progress.data.shards);
-  const f = await page.evaluate(() => { const g = window.__prism.game; return Math.floor(Math.sqrt(g.score) * 0.2 + g.rowsCleared * 0.3 + g.level); });
-  ok('game over grants √score·0.2+rows·0.3+lv shards', earned === f && earned > 0 && after >= before + earned, `earned=${earned} formula=${f} before=${before} after=${after}`);
+  const f = await page.evaluate(() => { const g = window.__prism.game; return Math.floor(Math.sqrt(g.score) * 0.13 + g.rowsCleared * 0.3 + g.level); });
+  ok('game over grants √score·0.13+rows·0.3+lv shards', earned === f && earned > 0 && after >= before + earned, `earned=${earned} formula=${f} before=${before} after=${after}`);
   await page.screenshot({ path: `${OUT}/3-gameover.png` });
   if (DOCS) await page.screenshot({ path: `${DOCS}/v111-3-gameover.png` });
 
@@ -319,7 +319,7 @@ async function forceGameOver(page) {
     await fp.waitForFunction(() => window.__prism.progress.data.tutorialDone, null, { timeout: 15000 });
     const ft = await fp.evaluate(() => ({ d: window.__prism.game.destroyed, p: window.__prism.game.prismsDestroyed, t: window.__prism.game.elapsed, s: window.__prism.progress.data.shards, r: window.__prism.progress.data.tutorialRewarded }));
     ok('S4 first break + first split well inside 45 s', ft.d >= 1 && ft.p >= 1 && ft.t < 45, JSON.stringify(ft));
-    ok('S4 tutorial complete → +30 shards, saved', ft.r === true && ft.s === shards0 + 30 && (await fp.evaluate(() => JSON.parse(localStorage.getItem('prismrush.v3')).tutorialDone)));
+    ok('S4 tutorial complete → +30 shards, saved', ft.r === true && ft.s === shards0 + 30 && (await fp.evaluate(() => JSON.parse(localStorage.getItem('prismrush.v4')).tutorialDone)));
     await fp.waitForTimeout(250);
     ok('S4 tutorial card hidden after completion', !(await fp.locator('.tutorial').isVisible()));
     // material SFX: a TOUGH block in the path uses the metal voice
@@ -515,6 +515,205 @@ async function forceGameOver(page) {
     const side = (await dp.locator('.side-r').textContent()) || '';
     ok('P0-3 run panel shows rows/combo/balls, no seed', /Rows cleared/.test(side) && /Max combo/.test(side) && /Most balls/.test(side) && !/Seed|\d{8}-\d/.test(side), side);
     await dctx.close();
+  }
+
+  // ───────────── stage 5: back button, auto-pause, hover aim, fever, mirror/shield, safe areas ─────────────
+  async function boot(p, skipTut = true) {
+    await p.goto(URL); await p.waitForTimeout(1300);
+    if (await p.locator('[data-testid=claim]').isVisible()) await p.click('[data-testid=claim]');
+    await p.waitForTimeout(200);
+  }
+  async function play(p) {
+    await p.click('[data-testid=play]'); await p.waitForTimeout(350);
+    if (await p.locator('[data-testid=tut-skip]').isVisible()) { await p.click('[data-testid=tut-skip]'); await p.waitForTimeout(250); }
+    await p.waitForFunction(() => window.__prism.game.canFire(), null, { timeout: 20000 });
+  }
+  const st = (p) => p.evaluate(() => window.__prism.state);
+  const popBack = async (p) => { await p.evaluate(() => history.back()); await p.waitForTimeout(300); };
+  {
+    const c5 = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'en-US', deviceScaleFactor: 1 });
+    const p = await c5.newPage(); watch(p, 'stage5');
+    await boot(p);
+    ok('S5 back: hub keeps no history guard (browser back passes through)', (await p.evaluate(() => window.__prism.guard)) === false);
+    await p.click('[data-testid=lab]'); await p.waitForTimeout(300);
+    ok('S5 back: a hub modal pushes a guard entry', (await p.evaluate(() => window.__prism.guard)) === true);
+    await popBack(p);
+    ok('S5 back (popstate): Lab modal closes, still on the hub', !(await p.locator('.modal.lab').isVisible()) && (await st(p)) === 'title' && p.url().startsWith('http://localhost'));
+    // native rules exercised through the same handler: arm toast, then exit inside 2 s
+    await p.evaluate(() => window.__prism.backNative());
+    await p.waitForTimeout(100);
+    const armToast = (await p.locator('.toast').textContent()) || '';
+    ok('S5 back (native rules): hub → "Press back again to exit" toast', /Press back again to exit/.test(armToast) && (await p.evaluate(() => window.__prism.exitArmed)) === 1, armToast);
+    await p.evaluate(() => window.__prism.backNative());
+    ok('S5 back (native rules): second press within 2 s → App.exitApp()', (await p.evaluate(() => window.__prism.exitCalls)) === 1);
+    await play(p);
+    ok('S5 back: in play the guard entry exists', (await p.evaluate(() => window.__prism.guard)) === true);
+    await popBack(p);
+    ok('S5 back (popstate): playing → pause modal', (await st(p)) === 'paused' && (await p.locator('.modal:not(.over) .card h2', { hasText: 'PAUSED' }).isVisible()));
+    await p.getByRole('button', { name: 'Settings' }).click(); await p.waitForTimeout(250);
+    await popBack(p);
+    ok('S5 back: settings over pause → only settings closes', !(await p.locator('.modal.settings').isVisible()) && (await st(p)) === 'paused');
+    await popBack(p);
+    ok('S5 back: pause card → resume', (await st(p)) === 'play');
+    // auto-pause (app hidden) → explicit Resume, a board tap never fires
+    const turn0 = await p.evaluate(() => window.__prism.game.turn);
+    await p.evaluate(() => { Object.defineProperty(document, 'hidden', { value: true, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); });
+    await p.evaluate(() => { Object.defineProperty(document, 'hidden', { value: false, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); });
+    await p.waitForTimeout(250);
+    const note = (await p.locator('[data-testid=pause-note]').textContent()) || '';
+    ok('S5 app switch: auto-pause with "tap Resume to continue" note', (await st(p)) === 'paused' && (await p.locator('[data-testid=pause-note]').isVisible()) && /Resume to continue/.test(note), note);
+    await drag(p, 195, 700, 195, 300);
+    ok('S5 app switch: returning + tapping the board does not fire', (await p.evaluate(() => window.__prism.game.turn)) === turn0 && (await st(p)) === 'paused');
+    await p.getByRole('button', { name: 'Resume' }).click(); await p.waitForTimeout(200);
+    ok('S5 app switch: Resume continues; manual pause has no note', (await st(p)) === 'play' && (await p.evaluate(() => { const n = document.querySelector('[data-testid=pause-note]'); return n.classList.contains('hidden'); })));
+    // desktop hover aim (mouse, no button) — guide + aim-point ring, nothing fires
+    await p.mouse.move(150, 420); await p.mouse.move(160, 400, { steps: 3 }); await p.waitForTimeout(120);
+    const hov = await p.evaluate(() => ({ a: window.__prism.aim.active, h: window.__prism.aim.hover, t: window.__prism.game.turn }));
+    ok('S5 hover aim: mouse hover shows the guide + aim ring without firing', hov.a && hov.h && hov.t === turn0, JSON.stringify(hov));
+    await p.screenshot({ path: `${OUT}/s5-hover-aim.png` });
+    // haptics preview: picking a level buzzes once (Off stays silent)
+    await p.getByRole('button', { name: 'PAUSED' }).click(); await p.getByRole('button', { name: 'Settings' }).click();
+    const b0 = await p.evaluate(() => window.__prism.buzzes);
+    await p.click('[data-testid=haptics-1]'); await p.waitForTimeout(80);
+    const b1 = await p.evaluate(() => ({ n: window.__prism.buzzes, k: window.__prism.lastBuzz }));
+    await p.click('[data-testid=haptics-0]'); await p.waitForTimeout(80);
+    const b2 = await p.evaluate(() => window.__prism.buzzes);
+    await p.click('[data-testid=haptics-2]'); await p.waitForTimeout(80);
+    const b3 = await p.evaluate(() => ({ n: window.__prism.buzzes, k: window.__prism.lastBuzz }));
+    ok('S5 haptics: each level previews once (light → softened sample, off silent, strong → medium)', b1.n === b0 + 1 && b1.k === 'light' && b2 === b1.n && b3.n === b1.n + 1 && b3.k === 'medium', JSON.stringify({ b0, b1, b2, b3 }));
+    await p.getByRole('button', { name: 'Close' }).last().click(); await p.getByRole('button', { name: 'Resume' }).click();
+    await p.mouse.move(195, 30); // leave the board
+    // PRISM OVERDRIVE: a dense board + a big volley reaches combo 5
+    await p.waitForFunction(() => window.__prism.game.canFire(), null, { timeout: 20000 });
+    await p.evaluate(() => {
+      const g = window.__prism.game; g.ownedBalls = 30; g.pressure = 3;
+      for (let r = 0; r < 9; r++) for (let c = 0; c < 7; c++) { const b = g.cell(r, c); b.alive = r >= 1 && r <= 6; b.type = 0; b.hp = b.maxHp = 1; b.fuse = -1; }
+      window.__fx = { feverA: 0, maxP: 0, popups: 0 };
+      const R = window.__prism.renderer; const pop = R.popup.bind(R);
+      R.popup = (x, y, text, ...rest) => { if (text === 'PRISM OVERDRIVE') window.__fx.popups++; pop(x, y, text, ...rest); };
+      const t0 = performance.now();
+      const tick = () => { window.__fx.feverA = Math.max(window.__fx.feverA, R.feverA); window.__fx.maxP = Math.max(window.__fx.maxP, R.particles.count); if (performance.now() - t0 < 20000) requestAnimationFrame(tick); };
+      requestAnimationFrame(tick);
+    });
+    const aud0 = await p.evaluate(() => window.__prism.audio.fevers);
+    await drag(p, 195, 700, 175, 330);
+    await p.waitForFunction(() => window.__prism.game.fever, null, { timeout: 15000 }).catch(() => undefined);
+    await p.waitForTimeout(250);
+    await p.screenshot({ path: `${OUT}/s5-fever.png` });
+    const fv = await p.evaluate(() => ({ fevers: window.__prism.game.fevers, pts: window.__prism.game.feverPoints, fa: window.__fx.feverA, pop: window.__fx.popups }));
+    ok('S5 fever: combo 5 → PRISM OVERDRIVE (banner once, glow ramps in, score bonus)', fv.fevers >= 1 && fv.pop >= 1 && fv.fa > 0.9 && fv.pts > 0, JSON.stringify(fv));
+    ok('S5 fever: stinger played', (await p.evaluate(() => window.__prism.audio.fevers)) > aud0);
+    const tip = (await p.locator('[data-testid=tip]').textContent()) || '';
+    const tipBox = await p.evaluate(() => { const r = document.querySelector('[data-testid=tip]').getBoundingClientRect(); const R = window.__prism.renderer, o = { x: 0, y: 0 }; R.toClient(0, 1092, o); const top = o.y; R.toClient(0, 1212, o); return { top: r.top, bottom: r.bottom, danger: top, floor: o.y }; });
+    ok('S5 tips: placed between the danger line and the floor (never over the board)', tipBox.top >= tipBox.danger - 1 && tipBox.bottom <= tipBox.floor + 1, JSON.stringify(tipBox));
+    ok('S5 fever: first overdrive shows the one-line tip, saved once', /OVERDRIVE/.test(tip) && (await p.evaluate(() => JSON.parse(localStorage.getItem('prismrush.v4')).tips.includes('fever'))), tip);
+    await p.waitForFunction(() => window.__prism.game.canFire(), null, { timeout: 40000 });
+    await p.waitForTimeout(450);
+    const after = await p.evaluate(() => ({ f: window.__prism.game.fever, a: window.__prism.renderer.feverA, maxP: window.__fx.maxP }));
+    ok('S5 fever: ends with the combo, visuals fade out within 0.3 s', !after.f && after.a === 0, JSON.stringify(after));
+    ok('S5 fever: particles stay under the 600 cap', after.maxP <= 600, String(after.maxP));
+    const spawn = await p.evaluate(() => { const R = window.__prism.renderer; const n = R.particles.count; R.setFever(true); const m = R.particles.count; R.setFever(false); return m - n; });
+    ok('S5 fever: switching overdrive on spawns no extra particles (glow is sprite-only)', spawn === 0);
+    const lowq = await p.evaluate(async () => {
+      const R = window.__prism.renderer; const q = R.quality; R.quality = 0;
+      let bd = 0, bo = 0; const a = R.drawFeverBackdrop.bind(R), b = R.drawFeverBorder.bind(R);
+      R.drawFeverBackdrop = () => { bd++; a(); }; R.drawFeverBorder = () => { bo++; b(); };
+      R.setFever(true); R.feverA = 1;
+      await new Promise((r) => setTimeout(r, 250));
+      R.setFever(false); R.quality = q; R.drawFeverBackdrop = a; R.drawFeverBorder = b;
+      return { bd, bo };
+    });
+    ok('S5 fever: low quality keeps only the border glow (no backdrop / vignette)', lowq.bd === 0 && lowq.bo > 3, JSON.stringify(lowq));
+    // MIRROR: unbreakable, bounces the ball, one-line tip on first sight
+    await p.waitForFunction(() => window.__prism.game.canFire(), null, { timeout: 20000 });
+    await p.evaluate(() => {
+      const g = window.__prism.game; g.ownedBalls = 1; g.pressure = 3;
+      for (const b of g.grid) b.alive = false;
+      const put = (r, c, t, hp) => { const b = g.cell(r, c); b.alive = true; b.type = t; b.hp = b.maxHp = hp; b.fuse = -1; };
+      put(5, 3, 5, 1); put(0, 0, 0, 1);
+      window.__mb = 0; const gl = window.__prism.audio.glint.bind(window.__prism.audio); window.__prism.audio.glint = () => { window.__mb++; gl(); };
+    });
+    await drag(p, 195, 700, 196, 300);
+    await p.waitForFunction(() => window.__prism.game.canFire(), null, { timeout: 30000 });
+    const mir = await p.evaluate(() => ({ bounces: window.__mb, alive: window.__prism.game.grid.some((b) => b.alive && b.type === 5), tips: window.__prism.progress.data.tips }));
+    ok('S5 mirror: ball bounces off (glint), mirror survives the hit', mir.bounces >= 1 && mir.alive, JSON.stringify(mir));
+    ok('S5 mirror: first appearance → one-line tip saved', mir.tips.includes('mirror'));
+    // SHIELD: the protected block keeps standing with stored damage; gold rim rendered
+    await p.evaluate(() => {
+      const g = window.__prism.game; g.ownedBalls = 1; g.pressure = 3;
+      for (const b of g.grid) b.alive = false;
+      const put = (r, c, t, hp) => { const b = g.cell(r, c); b.alive = true; b.type = t; b.hp = b.maxHp = hp; b.fuse = -1; };
+      put(4, 3, 6, 2); put(5, 3, 0, 1); put(0, 0, 0, 1);
+    });
+    ok('S5 shield: neighbour reads as protected', await p.evaluate(() => window.__prism.game.isProtected(5, 3)));
+    await drag(p, 195, 700, 196, 300);
+    await p.waitForFunction(() => window.__prism.game.canFire(), null, { timeout: 30000 });
+    const sh = await p.evaluate(() => { const g = window.__prism.game; const s = g.grid.find((b) => b.alive && b.type === 6); return { shield: !!s, tips: window.__prism.progress.data.tips, shieldsBroken: g.shieldsBroken }; });
+    ok('S5 shield: tip shown once on first sight; shield must be broken to free the block', sh.tips.includes('shield') && (sh.shield || sh.shieldsBroken === 1), JSON.stringify(sh));
+    await p.screenshot({ path: `${OUT}/s5-shield.png` });
+    // HUD score: integer count-up (no fractional digit roll → no ghosting)
+    const ints = await p.evaluate(async () => {
+      const R = window.__prism.renderer, g = window.__prism.game; g.score += 777;
+      const seen = [];
+      for (let i = 0; i < 240 && R.displayScore !== g.score; i++) { seen.push(R.displayScore); await new Promise((r) => requestAnimationFrame(r)); }
+      seen.push(R.displayScore);
+      return { allInt: seen.every(Number.isInteger), mono: seen.every((v, i) => i === 0 || v >= seen[i - 1]), last: seen[seen.length - 1], target: g.score };
+    });
+    ok('S5 HUD score: integer, monotonic count-up that lands on the score', ints.allInt && ints.mono && ints.last === ints.target, JSON.stringify(ints));
+    // game over → back → hub
+    await forceGameOver(p);
+    await popBack(p);
+    ok('S5 back: game over → hub', (await st(p)) === 'title');
+    const mnum = await p.locator('.missions .mission-num').allTextContents();
+    ok('S5 missions: progress reads "current / goal" with its unit (e.g. LV 1 / 4)', mnum.length === 3 && mnum.every((x) => /^(LV |×)?[\d,]+ \/ (×)?[\d,]+( pts| balls| rows| blocks)?$/.test(x)), JSON.stringify(mnum));
+    await c5.close();
+  }
+  // touch never hovers
+  {
+    const tc = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, locale: 'en-US' });
+    const p = await tc.newPage(); watch(p, 'touch');
+    await boot(p); await play(p);
+    await p.evaluate(() => { window.__hov = false; const a = window.__prism.aim; const iv = setInterval(() => { if (a.hover) window.__hov = true; }, 5); setTimeout(() => clearInterval(iv), 3000); });
+    await p.touchscreen.tap(195, 500);
+    await p.waitForTimeout(200);
+    ok('S5 hover aim: touch input never enters hover mode', (await p.evaluate(() => window.__hov)) === false);
+    await tc.close();
+  }
+  // safe areas: 4 viewports (incl. a 44 px cutout + 24 px gesture bar) — HUD, pause, launcher, modal buttons clear
+  for (const vp of [{ w: 360, h: 640 }, { w: 390, h: 844 }, { w: 412, h: 915 }, { w: 390, h: 844, sat: 44, sab: 24 }]) {
+    const tag = `${vp.w}×${vp.h}${vp.sat ? ` cutout ${vp.sat}/${vp.sab}` : ''}`;
+    const sc = await browser.newContext({ viewport: { width: vp.w, height: vp.h }, locale: 'en-US', deviceScaleFactor: 2 });
+    const p = await sc.newPage(); watch(p, `safe ${tag}`);
+    await boot(p);
+    if (vp.sat) {
+      await p.addStyleTag({ content: `:root{--sat:${vp.sat}px !important;--sab:${vp.sab}px !important}` });
+      await p.evaluate(() => window.dispatchEvent(new Event('resize'))); await p.waitForTimeout(150);
+    }
+    await play(p);
+    const L = await p.evaluate(({ sat, sab }) => {
+      const R = window.__prism.renderer, o = { x: 0, y: 0 };
+      const at = (x, y) => { R.toClient(x, y, o); return { x: o.x, y: o.y }; };
+      const score = at(350, 40), lv = at(26, 40), launcherBottom = at(350, 1276).y, boardBottom = at(700, 1300).y;
+      const pb = document.querySelector('.pause-btn').getBoundingClientRect();
+      return { scoreTop: score.y, lvTop: lv.y, pbTop: pb.top, pbRight: pb.right, pbLeft: pb.left, pbBottom: pb.bottom, launcherBottom, boardBottom, H: innerHeight, W: innerWidth, sat, sab, scoreRight: at(470, 74).x, scoreY: at(350, 74).y };
+    }, { sat: vp.sat || 0, sab: vp.sab || 0 });
+    ok(`S5 safe area ${tag}: HUD score/LV below the top inset`, L.scoreTop >= L.sat && L.lvTop >= L.sat, JSON.stringify(L));
+    ok(`S5 safe area ${tag}: pause button inside the safe area, clear of the score`, L.pbTop >= L.sat && L.pbRight <= L.W && !(L.pbLeft < L.scoreRight && L.pbBottom > L.scoreY - 30), JSON.stringify(L));
+    ok(`S5 safe area ${tag}: launcher + ball count keep a margin above the bottom inset`, L.launcherBottom <= L.H - L.sab - 4, JSON.stringify(L));
+    // notice stays inside the HUD band (never over the board's top wall)
+    await p.evaluate(() => window.__prism.notice('Graphics lowered automatically for smoother play'));
+    await p.waitForTimeout(250);
+    const N = await p.evaluate(() => {
+      const n = document.querySelector('[data-testid=notice]').getBoundingClientRect(); const R = window.__prism.renderer, a = { x: 0, y: 0 }, b = { x: 0, y: 0 };
+      R.toClient(0, 100, a); R.toClient(0, 170, b);
+      return { top: n.top, bottom: n.bottom, bandTop: a.y, wall: b.y };
+    });
+    ok(`S5 safe area ${tag}: quality notice fully inside the HUD band above the board`, N.bottom <= N.wall + 0.5 && N.top >= N.bandTop - 0.5, JSON.stringify(N));
+    await p.getByRole('button', { name: 'PAUSED' }).click(); await p.waitForTimeout(250);
+    const M = await p.evaluate(() => { const bs = [...document.querySelectorAll('.modal:not(.hidden) .card .btn')].map((b) => b.getBoundingClientRect()); return { bottom: Math.max(...bs.map((r) => r.bottom)), top: Math.min(...bs.map((r) => r.top)), H: innerHeight }; });
+    ok(`S5 safe area ${tag}: pause modal buttons clear of both insets`, M.bottom <= M.H - (vp.sab || 0) && M.top >= (vp.sat || 0), JSON.stringify(M));
+    if (vp.sat) await p.screenshot({ path: `${OUT}/s5-safe-cutout.png` });
+    await sc.close();
   }
 
   ok('console errors = 0', errors.length === 0, JSON.stringify(errors));

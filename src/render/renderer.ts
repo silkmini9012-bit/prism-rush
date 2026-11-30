@@ -1,14 +1,15 @@
 import {
-  BALL_R, TRAIL_LEN, BOARD_Y, CELL, COLS, DANGER_Y, FLOOR_Y, GRID_ROWS, LAUNCH_X, LAUNCH_Y, ROWS_PER_LEVEL,
+  BALL_R, TRAIL_LEN, TRAIL_BUF, FEVER_COMBO, BOARD_Y, CELL, COLS, DANGER_Y, FLOOR_Y, GRID_ROWS, LAUNCH_X, LAUNCH_Y, ROWS_PER_LEVEL,
   SAFE_ROWS, TOP_Y, WORLD_H, WORLD_W,
 } from '../core/constants';
 import { BLOCK_SIZE, Game, blockLeft, blockTop } from '../core/game';
 import { castRay, Ray } from '../core/aim';
-import { BlockType, Phase } from '../core/types';
+import { BLOCK_TYPES, BlockType, Phase } from '../core/types';
+import { stepCount } from './countup';
 import { ParticlePool, PK } from './particles';
-import { applyTheme, DANGER, DIM, INK, LIVE, SPECTRUM, TYPE_CSS, TYPE_RGB } from './palette';
+import { applyTheme, DANGER, DIM, INK, LIVE, SHIELD_GOLD, SPECTRUM, TYPE_CSS, TYPE_RGB } from './palette';
 import { Theme } from './themes';
-import { bakeBlocks, bakeGlow, bakeGrain, bakeLogoPrism, BlockSprites, Sprite } from './sprites';
+import { bakeBlocks, bakeGlow, bakeGrain, bakeLogoPrism, bakeVignette, BlockSprites, Sprite } from './sprites';
 
 const TAU = Math.PI * 2;
 const FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans KR", sans-serif';
@@ -18,6 +19,13 @@ const F600_24 = `600 24px ${FONT}`;
 const MAX_POPUPS = 24;
 const DUST = 30;
 const SHAKE_MAX = 16; // world units at trauma = 1
+/** backing-store budget: huge desktop windows render at a lower DPR instead of dropping frames */
+const MAX_BACKING_PX = 4_200_000;
+const FEVER_ZOOM = 0.02;
+const FEVER_IN = 0.15;
+const FEVER_OUT = 0.3;
+/** perimeter glow heads for the fever border (high / reduced quality) */
+const FEVER_HEADS = 28;
 const TRAUMA_DECAY = 1.5; // per second, linear
 
 interface Popup {
@@ -44,12 +52,16 @@ export interface HudInfo {
   levelLabel: string;
   bestLabel: string;
   hint: string;
+  /** HUD label for the fever gauge */
+  feverLabel: string;
 }
 
 export interface AimState {
   active: boolean;
   dx: number;
   dy: number;
+  /** desktop mouse hovering (no button down): guide + aim-point ring, nothing fires */
+  hover: boolean;
 }
 
 export type Mode = 'title' | 'play' | 'over';
@@ -71,6 +83,7 @@ export class Renderer {
   private glowAccent!: Sprite;
   private glowRed!: Sprite;
   private logo!: Sprite;
+  private vignette: Sprite;
   private grain: CanvasPattern | null = null;
   private blocks!: BlockSprites;
 
@@ -98,6 +111,9 @@ export class Renderer {
   hideBlocks = false;
   displayScore = 0;
   levelPulse = 0;
+  /** PRISM OVERDRIVE visual intensity 0..1 (ramps in 0.15 s, fades out 0.3 s) */
+  feverA = 0;
+  private feverOn = false;
   private insets = { t: 0, r: 0, b: 0, l: 0 };
   /** quarter-res background (base + drifting glows), refreshed every few frames: 1 full-screen pass instead of 3 */
   private bg = document.createElement('canvas');
@@ -120,6 +136,7 @@ export class Renderer {
     this.glowAccent = bakeGlow(128, [64, 236, 255]);
     this.glowRed = bakeGlow(128, [255, 50, 90]);
     this.logo = bakeLogoPrism(512);
+    this.vignette = bakeVignette();
     this.grain = bakeGrain();
     for (let i = 0; i < MAX_POPUPS; i++) {
       this.popups.push({ active: false, x: 0, y: 0, text: '', life: 0, max: 1, size: 30, color: INK, big: false, tag: 0 });
@@ -135,7 +152,7 @@ export class Renderer {
 
   private bakeTypeGlows(): void {
     this.glowType.length = 0;
-    for (let t = 0; t <= BlockType.Prism; t++) this.glowType.push(bakeGlow(128, TYPE_RGB[t as BlockType]));
+    for (let t = 0; t < BLOCK_TYPES; t++) this.glowType.push(bakeGlow(128, TYPE_RGB[t as BlockType]));
   }
 
   /** Switch palette: rewrites live colour tables and re-bakes every sprite derived from them. */
@@ -157,8 +174,9 @@ export class Renderer {
   }
 
   resize(): void {
-    this.dpr = Math.min(2, window.devicePixelRatio || 1);
     const w = window.innerWidth, h = window.innerHeight;
+    // DPR cap 2, and a pixel budget so a 4K desktop window doesn't fill 33 MP per frame
+    this.dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1, Math.sqrt(MAX_BACKING_PX / Math.max(1, w * h))));
     this.canvas.width = Math.round(w * this.dpr);
     this.canvas.height = Math.round(h * this.dpr);
     this.canvas.style.width = `${w}px`;
@@ -195,7 +213,31 @@ export class Renderer {
   }
 
   punch(): void {
-    if (this.shakeScale >= 1) this.zoom = 1.02;
+    if (this.shakeScale >= 1) this.zoom = this.zoomRest() + 0.02;
+  }
+
+  /** resting zoom: 1, or 1.02 during fever (high quality, full shake setting only) */
+  private zoomRest(): number {
+    return this.quality === 2 && this.shakeScale >= 1 ? 1 + FEVER_ZOOM * this.feverA : 1;
+  }
+
+  /** PRISM OVERDRIVE on/off (visuals ramp; the sim owns the real state) */
+  setFever(on: boolean): void {
+    this.feverOn = on;
+    if (on) {
+      this.flash(0.35);
+      this.edgeSweep();
+    }
+  }
+
+  /** MIRROR bounce: short light skim across the face (2 sparks + a thin ray) */
+  mirrorGlint(x: number, y: number): void {
+    const n = this.quality === 0 ? 1 : 2;
+    for (let i = 0; i < n; i++) this.particles.spawn(PK.Spark, x, y, (Math.random() - 0.5) * 120, (Math.random() - 0.5) * 120, 0.16, 30, '#ffffff', BlockType.Mirror);
+    if (this.quality > 0) {
+      const p = this.particles.spawn(PK.Ray, x, y, 0, 0, 0.18, 90, '#ffffff');
+      if (p) p.rot = Math.random() * TAU;
+    }
   }
 
   /** PERFECT: a light sweep runs around the board edge */
@@ -316,7 +358,8 @@ export class Renderer {
     const t = this.time;
     this.shx = s * (Math.sin(t * 61.3) * 0.6 + Math.sin(t * 23.7 + 1.3) * 0.4);
     this.shy = s * (Math.sin(t * 53.9 + 2.1) * 0.6 + Math.sin(t * 31.1 + 0.7) * 0.4);
-    this.zoom += (1 - this.zoom) * Math.min(1, dt * 9);
+    this.feverA = this.feverOn ? Math.min(1, this.feverA + dt / FEVER_IN) : Math.max(0, this.feverA - dt / FEVER_OUT);
+    this.zoom += (this.zoomRest() - this.zoom) * Math.min(1, dt * 9);
     this.flashA = Math.max(0, this.flashA - dt * 6);
     this.levelPulse = Math.max(0, this.levelPulse - dt);
     this.particles.update(dt);
@@ -346,6 +389,8 @@ export class Renderer {
   draw(game: Game, alpha: number, mode: Mode, aim: AimState, hud: HudInfo): void {
     const g = this.ctx;
     this.drawBackground(mode === 'title' ? 0 : game.level);
+    const fever = mode === 'play' && this.feverA > 0.01;
+    if (fever && this.quality === 2) this.drawFeverBackdrop();
     this.worldTransform(true);
     if (mode === 'title') {
       this.drawTitlePrism();
@@ -359,6 +404,7 @@ export class Renderer {
     }
     this.drawParticles();
     if (this.sweepT > 0 && mode !== 'title') this.drawSweep();
+    if (fever) this.drawFeverBorder();
     if (this.ring2.active && mode === 'play') this.drawTutorialRing();
     this.drawPopups();
     if (mode !== 'title') {
@@ -513,11 +559,34 @@ export class Renderer {
         } else {
           g.drawImage(spr, x - padW, y - padW, spriteW, spriteW);
         }
-        if (b.maxHp > 1) {
-          g.fillStyle = INK;
-          g.fillText(NUM[b.hp] ?? String(b.hp), x + BLOCK_SIZE / 2, y + BLOCK_SIZE / 2 + 2);
+        const guarded = game.isProtected(r, c);
+        if (guarded) {
+          g.globalCompositeOperation = 'lighter';
+          g.globalAlpha = 0.75 + 0.25 * Math.sin(this.time * 5 + c + r);
+          g.drawImage(bs.guard, x - padW, y - padW, spriteW, spriteW);
+          g.globalAlpha = 1;
+          g.globalCompositeOperation = 'source-over';
         }
-        if (b.flash > 0) {
+        if (b.type === BlockType.Mirror) {
+          // slow sheen drifting across the face; brighter right after a bounce
+          const k = (this.time * 0.35 + c * 0.17 + r * 0.11) % 1;
+          g.globalCompositeOperation = 'lighter';
+          g.globalAlpha = 0.18 + Math.min(1, b.flash * 8) * 0.6;
+          g.drawImage(this.glowWhite, x - 10 + k * (BLOCK_SIZE - 20), y - 6, 40, BLOCK_SIZE + 12);
+          g.globalAlpha = 1;
+          g.globalCompositeOperation = 'source-over';
+        } else if (b.type === BlockType.Shield) {
+          // the emblem fills the face: hp sits small in the corner (2 → 1 before it breaks)
+          g.font = this.font(22);
+          g.fillStyle = b.hp <= 1 ? '#ffffff' : SHIELD_GOLD;
+          g.fillText(NUM[Math.max(0, b.hp)] ?? '', x + BLOCK_SIZE - 15, y + BLOCK_SIZE - 14);
+          g.font = this.font(34);
+        } else if (b.maxHp > 1 || b.hp < b.maxHp) {
+          // stored (shield-held) damage reads gold; hp 0 = will break when the shield falls
+          g.fillStyle = guarded && b.hp < b.maxHp ? SHIELD_GOLD : INK;
+          g.fillText(NUM[Math.max(0, b.hp)] ?? '', x + BLOCK_SIZE / 2, y + BLOCK_SIZE / 2 + 2);
+        }
+        if (b.flash > 0 && b.type !== BlockType.Mirror) {
           // 1-frame-ish white flash on hit
           g.globalCompositeOperation = 'lighter';
           g.globalAlpha = Math.min(1, b.flash * 9);
@@ -560,6 +629,20 @@ export class Renderer {
     g.beginPath();
     g.arc(r1.x, r1.y, BALL_R, 0, TAU);
     g.stroke();
+    if (aim.hover) {
+      // desktop hover: aim-point ring at the first contact (mouse users see the shot before clicking)
+      const p = (this.time * 1.6) % 1;
+      g.strokeStyle = LIVE.accent;
+      g.lineWidth = 3;
+      g.globalAlpha = 0.9;
+      g.beginPath();
+      g.arc(r1.x, r1.y, 22, 0, TAU);
+      g.stroke();
+      g.globalAlpha = (1 - p) * 0.7;
+      g.beginPath();
+      g.arc(r1.x, r1.y, 22 + p * 26, 0, TAU);
+      g.stroke();
+    }
     g.globalAlpha = 1;
     g.globalCompositeOperation = 'source-over';
   }
@@ -570,7 +653,9 @@ export class Renderer {
     g.lineCap = 'round';
     // tapered trails, batched by segment index: 7 strokes per colour total instead of 7 per ball
     // ~0.4s of path (TRAIL_LEN samples) so the eye can follow where a shot went
-    const N = TRAIL_LEN;
+    // ring holds TRAIL_BUF samples; fever draws all of them (1.5× the normal TRAIL_LEN)
+    const TB = TRAIL_BUF;
+    const N = game.fever || this.feverA > 0.5 ? TRAIL_BUF : TRAIL_LEN;
     for (let pass = 0; pass < 2; pass++) {
       const temp = pass === 1;
       g.strokeStyle = temp ? LIVE.ballTemp : LIVE.ball;
@@ -582,11 +667,11 @@ export class Renderer {
         let any = false;
         for (const b of game.balls) {
           if (!b.active || b.temp !== temp) continue;
-          const n = b.trailLen;
+          const n = Math.min(N, b.trailLen);
           if (n === 0) continue;
           if (i === N) {
             // head segment: newest sample → interpolated ball position (no gap behind the ball)
-            const hi = ((b.trailHead - 1 + N) % N) * 2;
+            const hi = ((b.trailHead - 1 + TB) % TB) * 2;
             g.moveTo(b.trail[hi]!, b.trail[hi + 1]!);
             g.lineTo(b.px + (b.x - b.px) * alpha, b.py + (b.y - b.py) * alpha);
             any = true;
@@ -594,8 +679,8 @@ export class Renderer {
           }
           const k = i - (N - n); // align newest segments across balls of different trail length
           if (k < 1) continue;
-          const i0 = ((b.trailHead - n + k - 1 + 2 * N) % N) * 2;
-          const i1 = ((b.trailHead - n + k + 2 * N) % N) * 2;
+          const i0 = ((b.trailHead - n + k - 1 + 2 * TB) % TB) * 2;
+          const i1 = ((b.trailHead - n + k + 2 * TB) % TB) * 2;
           g.moveTo(b.trail[i0]!, b.trail[i0 + 1]!);
           g.lineTo(b.trail[i1]!, b.trail[i1 + 1]!);
           any = true;
@@ -850,10 +935,8 @@ export class Renderer {
 
   private drawHud(game: Game, hud: HudInfo): void {
     const g = this.ctx;
-    // odometer score
-    this.displayScore += (game.score - this.displayScore) * 0.18;
-    if (Math.abs(game.score - this.displayScore) < 0.5) this.displayScore = game.score;
-    this.drawOdometer(this.displayScore, WORLD_W / 2, 74);
+    // score: integer count-up in fixed-width digit cells (no fractional roll → no ghosting)
+    this.drawScore(this.displayScore, WORLD_W / 2, 74);
     g.textAlign = 'center';
     g.textBaseline = 'middle';
     g.font = F600_22;
@@ -875,6 +958,7 @@ export class Renderer {
       g.fillStyle = i < prog ? LIVE.accent : 'rgba(160,190,255,0.2)';
       g.fillRect(26 + i * 20, 88, 15, 5);
     }
+    this.drawFeverGauge(game, hud);
     // P2-10: pressure made visible right on the danger line
     const pr = Math.max(0, Math.min(3, game.pressure));
     const hot = pr <= 1;
@@ -896,39 +980,105 @@ export class Renderer {
     }
   }
 
-  /** Rolling-digit counter: each digit scrolls, higher digits roll only while lower ones wrap. */
-  private drawOdometer(value: number, cx: number, cy: number): void {
+  /** advance the HUD count-up (called from update so it runs at frame rate, not per draw) */
+  tickScore(target: number, dt: number): void {
+    this.displayScore = stepCount(this.displayScore, target, dt);
+  }
+
+  /** Integer score, one fixed-width cell per digit, drawn from cached digit strings (no formatting). */
+  private drawScore(value: number, cx: number, cy: number): void {
     const g = this.ctx;
-    const v = Math.max(0, value);
-    const intV = Math.floor(v);
+    const v = Math.max(0, Math.floor(value));
     let digits = 1;
-    while (intV >= 10 ** digits && digits < 9) digits++;
+    while (v >= 10 ** digits && digits < 9) digits++;
     const dw = this.digitW;
-    const h = 72;
     const left = cx - (digits * dw) / 2;
-    g.save();
-    g.beginPath();
-    g.rect(left - 10, cy - h / 2, digits * dw + 20, h);
-    g.clip();
     g.font = SCORE_FONT;
     g.textAlign = 'center';
     g.textBaseline = 'middle';
     g.fillStyle = INK;
+    let rest = v;
     for (let i = 0; i < digits; i++) {
-      const pw = 10 ** i;
-      const d = Math.floor(v / pw) % 10;
-      const lower = v % pw;
-      const roll = i === 0 ? v - Math.floor(v) : Math.max(0, lower - (pw - 1));
-      const x = left + (digits - 1 - i) * dw + dw / 2;
-      g.fillText(DIGITS[d]!, x, cy + 4 - roll * h);
-      if (roll > 0.01) g.fillText(DIGITS[(d + 1) % 10]!, x, cy + 4 + (1 - roll) * h);
+      const d = rest % 10;
+      rest = (rest - d) / 10;
+      g.fillText(DIGITS[d]!, left + (digits - 1 - i) * dw + dw / 2, cy + 4);
     }
-    g.restore();
+  }
+
+  /** top-left, under the level pips: combo → 5 gauge before fever, remaining time during it */
+  private drawFeverGauge(game: Game, hud: HudInfo): void {
+    const g = this.ctx;
+    const x = 26, y = 101, w = 95, h = 6;
+    const on = game.fever;
+    const f = on ? Math.max(0, Math.min(1, game.feverLeft / Math.max(0.001, game.feverSpan))) : Math.min(1, game.combo / FEVER_COMBO);
+    g.fillStyle = 'rgba(160,190,255,0.16)';
+    g.fillRect(x, y, w, h);
+    if (f > 0) {
+      if (on) {
+        // spectral fill, segment colours scroll with time
+        const seg = 7, sw = w / seg;
+        const fill = w * f;
+        for (let i = 0; i < seg && i * sw < fill; i++) {
+          g.fillStyle = SPECTRUM[(i + ((this.time * 8) | 0)) % SPECTRUM.length]!;
+          g.fillRect(x + i * sw, y, Math.min(sw, fill - i * sw), h);
+        }
+      } else {
+        g.fillStyle = LIVE.accent;
+        g.globalAlpha = 0.55 + 0.45 * f;
+        g.fillRect(x, y, w * f, h);
+        g.globalAlpha = 1;
+      }
+    }
+    g.textAlign = 'left';
+    g.textBaseline = 'middle';
+    g.font = this.font(15);
+    g.fillStyle = on ? SPECTRUM[((this.time * 6) | 0) % SPECTRUM.length]! : DIM;
+    g.fillText(hud.feverLabel, x + w + 8, y + h / 2 + 1);
+  }
+
+  /** fever backdrop (high quality): drifting spectral tint + vignette, both under the board */
+  private drawFeverBackdrop(): void {
+    const g = this.ctx;
+    const w = this.canvas.width, h = this.canvas.height, a = this.feverA;
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.globalCompositeOperation = 'lighter';
+    const big = Math.max(w, h) * 1.1;
+    const k = this.time * 0.6;
+    g.globalAlpha = 0.16 * a;
+    g.drawImage(this.glowSpec[((k | 0) % SPECTRUM.length)]!, w * (0.5 + 0.3 * Math.sin(k)) - big / 2, h * 0.35 - big / 2, big, big);
+    g.globalAlpha = 0.12 * a;
+    g.drawImage(this.glowSpec[(((k | 0) + 3) % SPECTRUM.length)]!, w * (0.5 - 0.3 * Math.sin(k)) - big / 2, h * 0.75 - big / 2, big, big);
+    g.globalCompositeOperation = 'source-over';
+    g.globalAlpha = 0.85 * a;
+    g.drawImage(this.vignette, 0, 0, w, h);
+    g.globalAlpha = 1;
+  }
+
+  /** fever border: spectral glow heads orbiting the board frame (all qualities; fewer heads when low) */
+  private drawFeverBorder(): void {
+    const g = this.ctx;
+    const per = 2 * (WORLD_W + (FLOOR_Y - TOP_Y));
+    const heads = this.quality === 2 ? FEVER_HEADS : FEVER_HEADS >> 1;
+    const off = (this.time * 260) % per;
+    g.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < heads; i++) {
+      let d = (off + (i * per) / heads) % per;
+      let px: number, py: number;
+      if (d < WORLD_W) { px = d; py = TOP_Y; }
+      else if ((d -= WORLD_W) < FLOOR_Y - TOP_Y) { px = WORLD_W; py = TOP_Y + d; }
+      else if ((d -= FLOOR_Y - TOP_Y) < WORLD_W) { px = WORLD_W - d; py = FLOOR_Y; }
+      else { d -= WORLD_W; px = 0; py = FLOOR_Y - d; }
+      const s2 = 90 + 30 * Math.sin(this.time * 4 + i);
+      g.globalAlpha = this.feverA * 0.75;
+      g.drawImage(this.glowSpec[i % SPECTRUM.length]!, px - s2 / 2, py - s2 / 2, s2, s2);
+    }
+    g.globalAlpha = 1;
+    g.globalCompositeOperation = 'source-over';
   }
 }
 
 /** base shard count per material (Normal, Tough, Bomb, Split, Prism) */
-const SHARDS_BY_TYPE = [10, 13, 14, 9, 12];
+const SHARDS_BY_TYPE = [10, 13, 14, 9, 12, 12, 13];
 const DIGITS = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
 const NUM: string[] = Array.from({ length: 256 }, (_, i) => String(i));
 const BALLS: string[] = Array.from({ length: 64 }, (_, i) => `×${i}`);

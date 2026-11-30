@@ -134,7 +134,7 @@ function runTurn(g: Game): Map<Ev, number> {
 {
   const v2 = { v: 2, best: 5000, plays: 7, settings: { music: true, sfx: false, haptics: false, theme: 'royal' }, shards: 12 };
   const m = migrate(v2);
-  check('save v3: v2 → v3 keeps fields, haptics false → 0', m.v === 3 && m.best === 5000 && m.settings.haptics === 0 && m.settings.sfx === false && m.settings.theme === 'royal');
+  check('save v3: v2 → v3 keeps fields, haptics false → 0', m.v === 4 && m.best === 5000 && m.settings.haptics === 0 && m.settings.sfx === false && m.settings.theme === 'royal');
   check('save v3: veterans (plays > 0) skip the tutorial', m.tutorialDone === true && migrate({ plays: 0 }).tutorialDone === false);
   check('save v3: haptics true → strong (2), new settings defaulted', migrate({ settings: { haptics: true } }).settings.haptics === 2 &&
     m.settings.preview === true && m.settings.quality === 'auto' && m.settings.reduceShake === false);
@@ -175,7 +175,9 @@ function runTurn(g: Game): Map<Ev, number> {
   check('quality: 15 s grace — even 20 fps is not judged', run(q, QUALITY_GRACE_S - 0.1, 20) === 0 && q.level === 2);
   check('quality: 4 s of low fps after the grace is not enough', run(q, 4.1, 30) === 0 && q.level === 2);
   check('quality: a good second resets the low streak', run(q, 1.5, 60) === 0 && run(q, 4.1, 30) === 0 && q.level === 2);
-  check('quality: 5 consecutive low seconds → one step down', run(q, 1.2, 30) === 1 && q.level === 1);
+  // v1.4 median rule: the mixed 60→30 fps bucket reads as good (most of its frames were fast), so the
+  // streak needs one more full low second than the old frames÷time rule
+  check('quality: 5 consecutive low seconds → one step down', run(q, 2.2, 30) === 1 && q.level === 1);
   run(q, 30, 20);
   check('quality: floors at low', q.level === 0 && q.particleScale === 0.25);
   check('quality: announce() true only once per session', q.announce() === true && q.announce() === false);

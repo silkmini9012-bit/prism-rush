@@ -58,6 +58,8 @@ export interface BlockSprites {
   normal: Sprite[];
   cracked: Sprite;
   white: Sprite;
+  /** gold rim: block is protected by an adjacent SHIELD */
+  guard: Sprite;
   /** world size of the block body inside the sprite, and the margin in px */
   pad: number;
 }
@@ -206,20 +208,84 @@ export function bakeBlocks(blockWorld: number, scale: number): BlockSprites {
       g.closePath();
       g.stroke();
       g.restore();
+    } else if (type === BlockType.Mirror) {
+      // MIRROR: polished face — two diagonal light bands + a bright inner bevel, no glyph
+      g.save();
+      roundRect(g, x, y, body, body, rad);
+      g.clip();
+      g.globalCompositeOperation = 'lighter';
+      const face = g.createLinearGradient(x, y + body, x + body, y);
+      face.addColorStop(0, rgba(rgb, 0.05));
+      face.addColorStop(0.38, rgba(rgb, 0.08));
+      face.addColorStop(0.44, 'rgba(255,255,255,0.42)');
+      face.addColorStop(0.5, rgba(rgb, 0.1));
+      face.addColorStop(0.62, 'rgba(255,255,255,0.22)');
+      face.addColorStop(0.66, rgba(rgb, 0.06));
+      face.addColorStop(1, rgba(rgb, 0.16));
+      g.fillStyle = face;
+      g.fillRect(x, y, body, body);
+      g.restore();
+      roundRect(g, x + 7 * scale, y + 7 * scale, body - 14 * scale, body - 14 * scale, rad * 0.55);
+      g.strokeStyle = 'rgba(255,255,255,0.7)';
+      g.lineWidth = Math.max(1, 1.5 * scale);
+      g.stroke();
+    } else if (type === BlockType.Shield) {
+      // SHIELD: heater-shield emblem
+      const w = body * 0.24, h = body * 0.3;
+      g.save();
+      g.shadowColor = rgba(rgb, 1);
+      g.shadowBlur = 10 * scale;
+      g.beginPath();
+      g.moveTo(cx - w, cy - h * 0.8);
+      g.lineTo(cx + w, cy - h * 0.8);
+      g.lineTo(cx + w, cy - h * 0.05);
+      g.quadraticCurveTo(cx + w, cy + h * 0.7, cx, cy + h);
+      g.quadraticCurveTo(cx - w, cy + h * 0.7, cx - w, cy - h * 0.05);
+      g.closePath();
+      g.strokeStyle = rgba(rgb, 1);
+      g.lineWidth = Math.max(1.5, 3.5 * scale);
+      g.stroke();
+      g.restore();
     }
     return c;
   };
 
   const normal: Sprite[] = [];
-  for (let t = 0; t <= BlockType.Prism; t++) normal.push(make(t as BlockType, false));
+  for (let t = 0; t <= BlockType.Shield; t++) normal.push(make(t as BlockType, false));
   const cracked = make(BlockType.Tough, true);
+
+  // gold aura rim for blocks a SHIELD protects (drawn additively over the block)
+  const guard = canvas(size, size);
+  const gg = guard.getContext('2d')!;
+  gg.save();
+  gg.shadowColor = 'rgba(255,210,90,1)';
+  gg.shadowBlur = 9 * scale;
+  roundRect(gg, pad - 2 * scale, pad - 2 * scale, body + 4 * scale, body + 4 * scale, rad + 2 * scale);
+  gg.strokeStyle = 'rgba(255,214,100,0.95)';
+  gg.lineWidth = Math.max(1.5, 3 * scale);
+  gg.stroke();
+  gg.restore();
 
   const white = canvas(size, size);
   const wg = white.getContext('2d')!;
   roundRect(wg, pad, pad, body, body, rad);
   wg.fillStyle = '#ffffff';
   wg.fill();
-  return { normal, cracked, white, pad };
+  return { normal, cracked, white, guard, pad };
+}
+
+/** Fever vignette: transparent centre → dark edges (drawn stretched over the viewport). */
+export function bakeVignette(size = 256): Sprite {
+  const c = canvas(size, size);
+  const g = c.getContext('2d')!;
+  const r = size / 2;
+  const grad = g.createRadialGradient(r, r, r * 0.45, r, r, r * 1.05);
+  grad.addColorStop(0, 'rgba(0,0,0,0)');
+  grad.addColorStop(0.7, 'rgba(10,0,30,0.35)');
+  grad.addColorStop(1, 'rgba(6,0,20,0.8)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, size, size);
+  return c;
 }
 
 /** Big logo prism for title/background (baked; rotated at draw time). */

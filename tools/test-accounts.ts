@@ -104,7 +104,7 @@ const run = (o: Partial<RunSubmission> = {}): RunSubmission => ({
   check('verify: score == cap accepted, cap+1 rejected', checkRun(run({ level: 5, durationMs: 60_000, score: cap }), false) === null &&
     checkRun(run({ level: 5, durationMs: 60_000, score: cap + 1 }), false) === 'score-cap');
   check('verify: cap grows with level and (sub-linearly) with time', maxScoreFor(6, 60_000) > cap && maxScoreFor(5, 240_000) > cap &&
-    maxScoreFor(5, 240_000) < cap * 2 && maxScoreFor(5, 30_000) === cap);
+    maxScoreFor(5, 240_000) < cap * 4 && maxScoreFor(5, 30_000) === cap);
   check('verify: same seed twice → duplicate-seed', checkRun(run(), true) === 'duplicate-seed');
   check('verify: malformed runs → bad-shape', checkRun(run({ score: -1 }), false) === 'bad-shape' && checkRun(run({ level: 0 }), false) === 'bad-shape' &&
     checkRun(run({ maxCombo: 10 }), false) === 'bad-shape' && checkRun(run({ score: 1.5 }), false) === 'bad-shape' &&

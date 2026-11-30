@@ -1,30 +1,35 @@
 // Thin Capacitor abstraction. Everything degrades gracefully on the web.
 import { Capacitor } from '@capacitor/core';
+import { App } from '@capacitor/app';
 import { Haptics, ImpactStyle, NotificationType } from '@capacitor/haptics';
 import { Share } from '@capacitor/share';
 import { SplashScreen } from '@capacitor/splash-screen';
 import { StatusBar, Style } from '@capacitor/status-bar';
 
+import { Buzz, HapticGate, softenBuzz } from '../core/haptics';
+
 export const isNative = Capacitor.isNativePlatform();
 
 /** 0 = off, 1 = light (everything one notch softer, no heavy), 2 = strong */
 let hapticLevel = 2;
-let lastHaptic = 0;
+const gate = new HapticGate();
 
 export function setHaptics(level: number): void {
   hapticLevel = Math.max(0, Math.min(2, level | 0));
 }
 
-export type Buzz = 'light' | 'medium' | 'heavy' | 'success';
+export type { Buzz };
 
-/** Throttled (≥60ms apart, except heavy) so a 30-ball volley doesn't turn into a motor drone. */
-export function buzz(kind0: Buzz): void {
+/**
+ * Throttled (≥60 ms apart) and capped (≤8 per rolling second, src/core/haptics.ts) so a 30-ball
+ * volley never turns into a motor drone. `force` skips the gate (settings preview only).
+ */
+export function buzz(kind0: Buzz, force = false): void {
   if (hapticLevel === 0) return;
-  // light mode: heavy→medium, medium→light, light stays light
-  const kind: Buzz = hapticLevel === 1 ? (kind0 === 'heavy' ? 'medium' : kind0 === 'medium' ? 'light' : kind0) : kind0;
-  const now = performance.now();
-  if (kind !== 'heavy' && now - lastHaptic < 60) return;
-  lastHaptic = now;
+  const kind = softenBuzz(kind0, hapticLevel);
+  if (!force && !gate.allow(performance.now())) return;
+  buzzCount++;
+  lastBuzz = kind;
   if (isNative) {
     const p =
       kind === 'success'
@@ -38,6 +43,33 @@ export function buzz(kind0: Buzz): void {
       /* some browsers throw without user activation */
     }
   }
+}
+
+/** debug/e2e counters */
+export let buzzCount = 0;
+export let lastBuzz: Buzz | '' = '';
+
+/** settings: picking a vibration level plays one short sample of it right away */
+export function previewHaptics(level: number): void {
+  setHaptics(level);
+  if (level > 0) buzz('medium', true);
+}
+
+// ───────────── Android back button / app lifecycle (native only; the web uses history/visibility) ─────────────
+
+export function onBackButton(cb: () => void): void {
+  if (!isNative) return;
+  App.addListener('backButton', () => cb()).catch(() => undefined);
+}
+
+/** app sent to background (home button / screen off) → false; foreground again → true */
+export function onAppState(cb: (active: boolean) => void): void {
+  if (!isNative) return;
+  App.addListener('appStateChange', (s) => cb(s.isActive)).catch(() => undefined);
+}
+
+export function exitApp(): void {
+  if (isNative) App.exitApp().catch(() => undefined);
 }
 
 /** native share sheet → Web Share → clipboard; the caller shows a preview modal unless 'shared'. */

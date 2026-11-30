@@ -2,7 +2,7 @@
 // sides; the server copy is the base ("server-first"); device-only preferences (settings) stay local.
 import { hashString } from './rng';
 import { UPGRADES } from './meta';
-import { migrate, SaveV2 } from './save';
+import { migrate, SaveV2, TIP_IDS } from './save';
 
 const max = Math.max;
 
@@ -36,6 +36,7 @@ export function mergeProgress(server: SaveV2, local: SaveV2): SaveV2 {
     perfects: max(s.records.perfects, l.records.perfects),
   };
   out.achievements = [...new Set([...s.achievements, ...l.achievements])];
+  out.tips = TIP_IDS.filter((id) => s.tips.includes(id) || l.tips.includes(id));
   // missions: same day → per-mission max / OR; different day → the newer day wins
   if (s.missions.dateKey === l.missions.dateKey) {
     out.missions = {

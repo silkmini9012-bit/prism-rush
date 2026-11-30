@@ -94,7 +94,7 @@ body { user-select: none; -webkit-user-select: none; touch-action: none; }
 .set-row { display: flex; align-items: center; justify-content: space-between; padding: 6px 2px; font-weight: 600; }
 .toggle { min-width: 84px; }
 .toggle.on { background: rgba(64, 236, 255, .25); border-color: rgba(64, 236, 255, .7); color: #fff; }
-.toast { position: absolute; left: 50%; bottom: calc(var(--sab) + 26vh); transform: translateX(-50%); max-width: calc(100% - 32px); text-align: center;
+.toast { position: absolute; left: 50%; bottom: calc(var(--sab) + 26vh); transform: translateX(-50%); width: max-content; max-width: calc(100% - 32px); text-align: center;
   background: var(--card); border: 1px solid var(--line); padding: 12px 18px; border-radius: 14px; font-weight: 600; z-index: 40; }
 .fps { position: fixed; left: 6px; bottom: 6px; z-index: 100; font: 12px/1.2 ui-monospace, monospace; color: #7dff8c;
   background: rgba(0, 0, 0, .55); padding: 4px 6px; border-radius: 6px; pointer-events: none; }
@@ -309,9 +309,21 @@ body { user-select: none; -webkit-user-select: none; touch-action: none; }
 .legal { display: flex; gap: 16px; justify-content: center; margin-top: 8px; }
 .legal-link { color: var(--dim); font-size: 13px; min-height: 44px; display: inline-flex; align-items: center; }
 
-/* v1.3.1: quality notice = one line in the HUD band (world y ≈ 108–165), above the board's top wall */
-.screen.notice { inset: auto; display: block; position: absolute; padding: 4px 10px; z-index: 7; pointer-events: none;
+/* v1.3.1: quality notice = one line in the HUD band (world y ≈ 108–165), above the board's top wall.
+   v1.4: the box (padding + border included) is sized from the board so it always fits that band. */
+.screen.notice { inset: auto; display: block; position: absolute; padding: 0 10px; z-index: 7; pointer-events: none;
   left: calc(var(--board-left, 0px) + var(--board-w, 360px) * 0.05); width: calc(var(--board-w, 360px) * 0.9);
-  top: calc(var(--board-top, 0px) + var(--board-h, 1300px) * 0.083); font-size: 11px; line-height: 16px; font-weight: 600;
+  top: calc(var(--board-top, 0px) + var(--board-h, 1300px) * 0.085);
+  height: min(24px, calc(var(--board-h, 1300px) * 0.04)); line-height: calc(min(24px, var(--board-h, 1300px) * 0.04) - 2px);
+  font-size: min(11px, calc(var(--board-h, 1300px) * 0.0165)); font-weight: 600;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center;
   background: rgba(12, 18, 46, .9); border: 1px solid var(--line); border-radius: 10px; color: var(--dim); }
+
+/* stage 5: auto-pause explanation on the pause card */
+.pause-note { margin: -2px 0 6px; font-size: 13px; line-height: 1.35; color: var(--ink); opacity: .85; text-align: center; }
+
+/* stage 5: one-time gimmick tips sit in the strip between the danger line and the floor
+   (world y ≈ 1100–1205), so they never cover the block they explain */
+.toast.tip { bottom: auto; top: calc(var(--board-top, 0px) + var(--board-h, 1300px) * 0.848);
+  max-width: calc(var(--board-w, 360px) * 0.94); padding: 6px 12px; font-size: 13px; line-height: 1.3; border-radius: 12px;
+  border-color: rgba(255, 214, 100, .55); pointer-events: none; }

@@ -117,10 +117,10 @@ grant select on public.leaderboard_all, public.leaderboard_weekly, public.leader
 
 -- ───────────────────────── RPCs ─────────────────────────
 
--- mirror of verify.ts: cap = 1600 · level^2.1 · max(1, minutes)^0.3
+-- mirror of verify.ts: cap = 3600 · level^1.9 · max(1, minutes)^0.7 (v1.4 refit with fever, tools/bounds.ts)
 create or replace function public.max_score_for(p_level int, p_duration_ms int)
 returns bigint language sql immutable as $$
-  select floor(1600 * power(greatest(1, p_level)::numeric, 2.1) * power(greatest(1, p_duration_ms / 60000.0), 0.3))::bigint
+  select floor(3600 * power(greatest(1, p_level)::numeric, 1.9) * power(greatest(1, p_duration_ms / 60000.0), 0.7))::bigint
 $$;
 
 create or replace function public.submit_run(

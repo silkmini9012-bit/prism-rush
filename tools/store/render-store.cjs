@@ -34,7 +34,7 @@ async function stage(page, setup) {
 }
 
 const seedSave = (extra = {}) => ({
-  v: 3, tutorialDone: true, tutorialRewarded: true, plays: 42, best: 48210, totalDestroyed: 3120, shards: 1240, shardsEarned: 3900,
+  v: 4, tips: ['fever', 'mirror', 'shield'], tutorialDone: true, tutorialRewarded: true, plays: 42, best: 48210, totalDestroyed: 3120, shards: 1240, shardsEarned: 3900,
   upgrades: { startBalls: 2, damage: 2, comboWindow: 1, specialRate: 1, shardGain: 2, revive: 0 }, labPurchases: 8,
   streak: { lastDay: Math.floor(Date.now() / 864e5), current: 6, best: 9, shieldWeek: -1 }, rewardDay: Math.floor(Date.now() / 864e5) + 1,
   records: { maxCombo: 9, maxLevel: 14, prisms: 260, bombs: 71, perfects: 5 }, achievements: [],
@@ -62,7 +62,7 @@ async function drag(page, x0, y0, x1, y1, release = true) {
 (async () => {
   const browser = await chromium.launch();
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, locale: 'ko-KR' });
-  await ctx.addInitScript((save) => { if (!sessionStorage.getItem('s')) { sessionStorage.setItem('s', '1'); localStorage.setItem('prismrush.v3', JSON.stringify(save)); } }, seedSave());
+  await ctx.addInitScript((save) => { if (!sessionStorage.getItem('s')) { sessionStorage.setItem('s', '1'); localStorage.setItem('prismrush.v4', JSON.stringify(save)); } }, seedSave());
   const page = await ctx.newPage();
   const N = 0, T = 1, B = 2, S = 3, P = 4, _ = -1;
   const midBoard = [
