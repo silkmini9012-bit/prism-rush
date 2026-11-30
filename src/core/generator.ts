@@ -38,6 +38,20 @@ export function levelParams(level: number): LevelParams {
   };
 }
 
+/**
+ * FTUE "welcome board": the very first run uses this fixed seed. Opening rows are hand-made:
+ * hp1 only, one PRISM straight above the launcher, no straight shaft in any column — so the first
+ * shot always breaks something and a centre shot always splits.
+ * Rows are listed in spawn order (row 0 ends up at the bottom of the opening stack).
+ */
+export const WELCOME_SEED = 'welcome';
+const P = BlockType.Prism, N = BlockType.Normal, _ = -1;
+export const WELCOME_ROWS: readonly (readonly number[])[] = [
+  [N, N, _, P, _, N, N],
+  [N, _, N, N, N, _, N],
+  [_, N, N, _, N, N, _],
+];
+
 /** Bitmask of empty columns for opening row k (deterministic; avoids row k-1's gaps). */
 export function openingGaps(seed: string, k: number): number {
   const avoid = k > 0 ? openingGaps(seed, k - 1) : 0;
@@ -67,6 +81,11 @@ export function generateRow(
     ? { ...base, prism: base.prism + specialBonus, bomb: base.bomb + specialBonus * 0.6, split: Math.min(0.9, base.split + specialBonus * 2) }
     : base;
   let count = 0;
+  if (seed === WELCOME_SEED && rowNumber < WELCOME_ROWS.length) {
+    const w = WELCOME_ROWS[rowNumber]!;
+    for (let c = 0; c < COLS; c++) { out[c] = w[c]!; hpOut[c] = 1; }
+    return;
+  }
   if (rowNumber < START_ROWS) {
     // dense opening: 5–6 blocks; the 1–2 gaps never line up with the previous opening row's gaps,
     // so there is no straight shaft for the very first shot to slip through

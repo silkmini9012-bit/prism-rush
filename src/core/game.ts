@@ -32,6 +32,7 @@ import {
   START_ROWS,
   SUBSTEPS,
   TOP_Y,
+  PERFECT_CHAIN,
   TRAIL_EVERY,
   TRAIL_LEN as TRAIL,
   WORLD_W,
@@ -98,12 +99,17 @@ export class Game {
   private fuses = 0;
   private readonly rowBuf = new Int8Array(COLS);
   private readonly hpBuf = new Uint8Array(COLS);
+  /** the row that will spawn on the next descend (generated one descend ahead → previewable) */
+  readonly nextRow = new Int8Array(COLS);
+  readonly nextHp = new Uint8Array(COLS);
+  private hasNext = false;
   private tickCount = 0;
   private readonly rowLog = new Uint8Array(LOG_ROWS * COLS);
   readonly opts: GameOptions = { ...NEUTRAL_OPTIONS };
 
   // run stats (missions / share card)
   prismsDestroyed = 0;
+  perfects = 0;
   bombsDestroyed = 0;
   maxOwnedBalls = 1;
   revivesLeft = 0;
@@ -117,7 +123,7 @@ export class Game {
     for (let i = 0; i < MAX_ACTIVE_BALLS; i++) {
       this.balls.push({
         active: false, x: 0, y: 0, px: 0, py: 0, vx: 0, vy: 0, temp: false,
-        trail: new Float32Array(TRAIL * 2), trailHead: 0, trailLen: 0, dmgAcc: 0,
+        trail: new Float32Array(TRAIL * 2), trailHead: 0, trailLen: 0, dmgAcc: 0, chain: 0,
       });
     }
     for (let i = 0; i < EVENT_CAP; i++) this.events.push({ type: Ev.Fire, x: 0, y: 0, v: 0, kind: BlockType.Normal });
@@ -141,6 +147,8 @@ export class Game {
     this.revivesLeft = this.opts.revives;
     this.revived = 0;
     this.prismsDestroyed = 0;
+    this.perfects = 0;
+    this.hasNext = false;
     this.bombsDestroyed = 0;
     this.rowLog.fill(0);
     this.destroyed = 0;
@@ -297,6 +305,7 @@ export class Game {
       b.trailHead = 0;
       b.trailLen = 0;
       b.dmgAcc = 0;
+      b.chain = 0;
       return b;
     }
     return null;
@@ -314,14 +323,14 @@ export class Game {
     // walls
     if (ball.x < BALL_R) {
       ball.x = BALL_R;
-      if (ball.vx < 0) { ball.vx = -ball.vx; this.pushTrail(ball); this.emit(Ev.Wall, 0, ball.y, 0); }
+      if (ball.vx < 0) { ball.vx = -ball.vx; ball.chain = 0; this.pushTrail(ball); this.emit(Ev.Wall, 0, ball.y, 0); }
     } else if (ball.x > WORLD_W - BALL_R) {
       ball.x = WORLD_W - BALL_R;
-      if (ball.vx > 0) { ball.vx = -ball.vx; this.pushTrail(ball); this.emit(Ev.Wall, WORLD_W, ball.y, 0); }
+      if (ball.vx > 0) { ball.vx = -ball.vx; ball.chain = 0; this.pushTrail(ball); this.emit(Ev.Wall, WORLD_W, ball.y, 0); }
     }
     if (ball.y < TOP_Y + BALL_R) {
       ball.y = TOP_Y + BALL_R;
-      if (ball.vy < 0) { ball.vy = -ball.vy; this.pushTrail(ball); this.emit(Ev.Wall, ball.x, TOP_Y, 1); }
+      if (ball.vy < 0) { ball.vy = -ball.vy; ball.chain = 0; this.pushTrail(ball); this.emit(Ev.Wall, ball.x, TOP_Y, 1); }
     }
     if (ball.y > FLOOR_Y - BALL_R && ball.vy > 0) {
       this.collect(ball);
@@ -403,7 +412,12 @@ export class Game {
       ball.dmgAcc += damageBonus(this.opts.damageTiers, this.level);
       if (ball.dmgAcc >= 1) { const extra = Math.floor(ball.dmgAcc); dmg += extra; ball.dmgAcc -= extra; }
     }
+    const before = this.destroyed;
     this.damage(row, col, dmg, ball.x, ball.y);
+    if (this.destroyed > before && ++ball.chain === PERFECT_CHAIN) {
+      this.perfects++;
+      this.emit(Ev.Perfect, ball.x, ball.y, ball.chain);
+    }
   }
 
   /** Prevent near-horizontal trajectories that would ping-pong between the side walls forever. */
@@ -550,7 +564,12 @@ export class Game {
       }
     }
     const id = this.rowsSpawned++;
-    generateRow(this.seed, id, this.level, this.rowBuf, this.hpBuf, this.opts.specialBonus);
+    if (!this.hasNext) generateRow(this.seed, id, this.level, this.nextRow, this.nextHp, this.opts.specialBonus);
+    this.rowBuf.set(this.nextRow);
+    this.hpBuf.set(this.nextHp);
+    // pre-generate the following row now (at the current level) so the HUD can preview it
+    generateRow(this.seed, id + 1, this.level, this.nextRow, this.nextHp, this.opts.specialBonus);
+    this.hasNext = true;
     for (let c = 0; c < COLS; c++) {
       const b = this.cell(0, c);
       const t = this.rowBuf[c]!;

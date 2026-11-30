@@ -9,9 +9,12 @@ import {
   totalPurchases, UnlockStats, UpgradeId,
 } from '../core/meta';
 import type { DailyRecord, SaveV2 } from '../core/save';
+import { newlyUnlocked } from '../core/achievements';
 import { load, save } from './storage';
 
 export type RunMode = 'normal' | 'daily' | 'practice';
+
+export const TUTORIAL_REWARD = 30;
 
 export const SHARE_URL = 'https://silkmini9012-bit.github.io/prism-rush/';
 
@@ -29,6 +32,7 @@ export interface RunResult {
   dailyKey: string;
   card: string;
   newThemes: ThemeId[];
+  newAchievements: string[];
 }
 
 export class Progress {
@@ -99,6 +103,26 @@ export class Progress {
   addShards(n: number): void {
     this.data.shards += n;
     this.data.shardsEarned += n;
+  }
+
+  // ───────────── first-run tutorial ─────────────
+
+  /** First run ever (or tutorial never finished/skipped) → welcome board + tutorial. */
+  get needsTutorial(): boolean {
+    return !this.data.tutorialDone;
+  }
+
+  /** Finished (true → +30 shards once) or skipped (false → no reward). */
+  completeTutorial(finished: boolean): number {
+    this.data.tutorialDone = true;
+    let reward = 0;
+    if (finished && !this.data.tutorialRewarded) {
+      this.data.tutorialRewarded = true;
+      reward = TUTORIAL_REWARD;
+      this.addShards(reward);
+    }
+    this.persist();
+    return reward;
   }
 
   // ───────────── lab ─────────────
@@ -195,6 +219,12 @@ export class Progress {
 
   finishRun(g: Game, mode: RunMode): RunResult {
     const before = this.unlockedThemes();
+    const rc = this.data.records;
+    rc.maxCombo = Math.max(rc.maxCombo, g.maxCombo);
+    rc.maxLevel = Math.max(rc.maxLevel, g.level);
+    rc.prisms += g.prismsDestroyed;
+    rc.bombs += g.bombsDestroyed;
+    rc.perfects += g.perfects;
     for (let i = 0; i < this.missions.length; i++) this.data.missions.progress[i] = this.missionProgress(i, g);
     this.checkMissions(g);
     const shards = shardsForRun(g.score, g.rowsCleared, g.level, mode === 'normal' ? this.data.upgrades.shardGain : 0);
@@ -213,7 +243,9 @@ export class Progress {
     }
     this.persist();
     const after = this.unlockedThemes();
-    return { shards, isBest, mode, dailyKey: key, card, newThemes: after.filter((x) => !before.includes(x)) };
+    const ach = newlyUnlocked(this.data);
+    if (ach.length) { this.data.achievements.push(...ach); this.persist(); }
+    return { shards, isBest, mode, dailyKey: key, card, newThemes: after.filter((x) => !before.includes(x)), newAchievements: ach };
   }
 }
 

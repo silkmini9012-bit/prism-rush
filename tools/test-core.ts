@@ -212,7 +212,7 @@ const alive = (g: Game) => g.grid.filter((b) => b.alive).length;
 {
   const v1 = { best: 4170, totalDestroyed: 27, plays: 2, settings: { music: false, sfx: true, haptics: true } };
   const m = migrate(v1);
-  check('save: v1 → v2 keeps best/plays/destroyed/settings', m.v === 2 && m.best === 4170 && m.plays === 2 && m.totalDestroyed === 27 && m.settings.music === false && m.settings.theme === 'neon');
+  check('save: v1 → v2 keeps best/plays/destroyed/settings', m.v === 3 && m.best === 4170 && m.plays === 2 && m.totalDestroyed === 27 && m.settings.music === false && m.settings.theme === 'neon');
   check('save: garbage → defaults', JSON.stringify(migrate('nope')) === JSON.stringify(defaultSave()) && migrate(null).shards === 0);
   const bad = migrate({ shards: -5, upgrades: { damage: 99, startBalls: 'x' }, settings: { theme: 'hacker' }, daily: { records: { '20261130': { score: 9 }, evil: {} } } });
   check('save: clamps invalid values, drops bad keys', bad.shards === 0 && bad.upgrades.damage === 4 && bad.upgrades.startBalls === 0 && bad.settings.theme === 'neon' && Object.keys(bad.daily.records).join() === '20261130');

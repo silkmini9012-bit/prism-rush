@@ -43,6 +43,8 @@ export interface Ball {
   trailLen: number;
   /** fractional bonus damage carried between hits (Lab damage upgrade) */
   dmgAcc: number;
+  /** blocks this ball destroyed since it last touched a wall ("perfect" pierce detection) */
+  chain: number;
 }
 
 export const enum Phase {
@@ -69,6 +71,8 @@ export const enum Ev {
   BoardClear = 15,
   FastForward = 16,
   Revive = 17,
+  /** one ball destroyed ≥ PERFECT_CHAIN blocks without touching a wall */
+  Perfect = 18,
 }
 
 /** Reused event record. `type` decides which fields matter. */
