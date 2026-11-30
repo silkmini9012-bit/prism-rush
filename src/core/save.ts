@@ -40,7 +40,8 @@ export interface DailyRecord {
 }
 
 /** v4: one-line tips shown once each (stage 5 gimmicks) */
-export const TIP_IDS = ['fever', 'mirror', 'shield', 'boss'] as const;
+/** 'aim' (5C) = the drag-to-aim hint, retired after the first 3 turns ever */
+export const TIP_IDS = ['fever', 'mirror', 'shield', 'boss', 'aim'] as const;
 export type TipId = (typeof TIP_IDS)[number];
 
 export interface Save {

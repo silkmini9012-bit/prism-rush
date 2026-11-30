@@ -324,14 +324,16 @@ body { user-select: none; -webkit-user-select: none; touch-action: none; }
 /* stage 5: auto-pause explanation on the pause card */
 .pause-note { margin: -2px 0 6px; font-size: 13px; line-height: 1.35; color: var(--ink); opacity: .85; text-align: center; }
 
-/* v1.4.0: one-time gimmick tips live in the HUD's top strip (world y 4–40, above the score):
-   one line, sized from the board, so they never overlap the board or the drag area */
-.toast.tip { bottom: auto; transform: translateX(-50%); top: calc(var(--board-top, 0px) + var(--board-h, 1300px) * 0.003);
-  height: min(26px, calc(var(--board-h, 1300px) * 0.027)); line-height: calc(min(26px, var(--board-h, 1300px) * 0.027) - 2px);
-  max-width: calc(var(--board-w, 360px) * 0.8); width: max-content; padding: 0 10px;
-  font-size: min(12.5px, calc(var(--board-h, 1300px) * 0.0145)); font-weight: 700;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-radius: 999px;
-  border-color: rgba(255, 214, 100, .6); background: rgba(12, 18, 46, .92); pointer-events: none; z-index: 7; }
+/* v1.4.0: one-time gimmick tips live in the HUD's top strip (world y 0–64, 5C: 42 → 64):
+   up to 2 lines sized from the board, never over the board or the drag area. If two lines still
+   don't fit, screens.tip() adds .tip-sm (one font step down) so the full text shows. */
+.toast.tip { bottom: auto; transform: translateX(-50%); top: calc(var(--board-top, 0px) + var(--board-h, 1300px) * 0.002);
+  height: auto; max-height: calc(var(--board-h, 1300px) * 0.049); width: max-content; max-width: calc(var(--board-w, 360px) * 0.86);
+  padding: 1px 10px; font-size: min(13px, calc(var(--board-h, 1300px) * 0.0182)); line-height: 1.14; font-weight: 700;
+  white-space: normal; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  text-align: center; border-radius: 10px; border-color: rgba(255, 214, 100, .6); background: rgba(12, 18, 46, .92);
+  pointer-events: none; z-index: 7; }
+.toast.tip.tip-sm { font-size: min(11px, calc(var(--board-h, 1300px) * 0.0152)); }
 
 /* ───── stage 5B ───── */
 /* PRISM OVERDRIVE: viewport vignette — spectral glow pulsing in from the screen edges (not the board).
