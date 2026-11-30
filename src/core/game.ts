@@ -579,6 +579,15 @@ export class Game {
     return true;
   }
 
+  /**
+   * "Collect N balls" mission stat: 0 until the first turn has resolved (nothing collected yet),
+   * then the most balls held at once this run.
+   */
+  ballsHeldForMissions(): number {
+    if (this.turn === 0 || (this.turn === 1 && this.phase === Phase.Flying)) return 0;
+    return Math.max(this.maxOwnedBalls, this.ownedBalls);
+  }
+
   /** Cell states of the last `max` spawned rows, oldest first (allocates — call at run end only). */
   rowHistory(max = 12): number[][] {
     const out: number[][] = [];

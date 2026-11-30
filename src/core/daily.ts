@@ -1,23 +1,30 @@
-// Daily challenge, streak, daily reward and missions. Pure functions of (state, time).
-// One "day" everywhere = a UTC calendar day, so the challenge, streak and countdown agree worldwide.
+// Daily challenge, streak, daily reward and missions. Pure functions of (state, time, tz offset).
+// v1.1.1: one "day" = the device's LOCAL calendar day (KST players roll over at midnight, not 09:00).
+// `tz` = minutes east of UTC (KST = +540), i.e. -new Date().getTimezoneOffset(). A future server
+// leaderboard normalises by storing (dateKey, tz) and comparing on dateKey.
 
 import { hashString, mulberry32 } from './rng';
 
 const DAY_MS = 86_400_000;
 
-/** UTC day number (days since epoch). */
-export function utcDay(ms: number): number {
-  return Math.floor(ms / DAY_MS);
+/** Local day number (days since epoch in the given offset). */
+export function localDay(ms: number, tz = 0): number {
+  return Math.floor((ms + tz * 60_000) / DAY_MS);
 }
 
-/** "YYYYMMDD" of the UTC date — also the daily challenge seed. */
-export function utcDateKey(ms: number): string {
-  const d = new Date(ms);
+/** "YYYYMMDD" of the local date — also the daily challenge seed. */
+export function localDateKey(ms: number, tz = 0): string {
+  const d = new Date(ms + tz * 60_000); // read with UTC getters = wall clock in `tz`
   return `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, '0')}${String(d.getUTCDate()).padStart(2, '0')}`;
 }
 
-export function msUntilNextUtcDay(ms: number): number {
-  return (utcDay(ms) + 1) * DAY_MS - ms;
+export function msUntilNextLocalDay(ms: number, tz = 0): number {
+  return (localDay(ms, tz) + 1) * DAY_MS - (ms + tz * 60_000);
+}
+
+/** Device offset in minutes east of UTC at instant `ms` (DST-aware). */
+export function deviceTz(ms: number): number {
+  return -new Date(ms).getTimezoneOffset();
 }
 
 /** "HH:MM:SS" countdown */
