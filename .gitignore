@@ -12,3 +12,5 @@ android/app/release/
 *.jks
 *.keystore
 e2e-out/
+.env.local
+.env

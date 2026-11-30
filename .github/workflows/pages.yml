@@ -24,6 +24,21 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Backend config (optional)
+        # VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY repo secrets → cloud accounts + leaderboard.
+        # Missing secrets are fine: the build ships in local (device-account) mode.
+        env:
+          SB_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          SB_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+        run: |
+          if [ -n "$SB_URL" ] && [ -n "$SB_KEY" ]; then
+            echo "VITE_SUPABASE_URL=$SB_URL" >> "$GITHUB_ENV"
+            echo "VITE_SUPABASE_ANON_KEY=$SB_KEY" >> "$GITHUB_ENV"
+            echo "Supabase configured → cloud mode"
+          else
+            echo "No Supabase secrets → local mode (device accounts)"
+          fi
+      - run: npm test
       - run: npm run build
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3

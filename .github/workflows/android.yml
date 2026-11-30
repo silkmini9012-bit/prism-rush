@@ -48,6 +48,23 @@ jobs:
           npm run typecheck
           npm test
 
+      - name: Backend config (optional)
+        env:
+          SB_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          SB_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+        run: |
+          if [ -n "$SB_URL" ] && [ -n "$SB_KEY" ]; then
+            echo "VITE_SUPABASE_URL=$SB_URL" >> "$GITHUB_ENV"
+            echo "VITE_SUPABASE_ANON_KEY=$SB_KEY" >> "$GITHUB_ENV"
+            echo "Supabase configured → cloud mode"
+          else
+            echo "No Supabase secrets → local mode (device accounts)"
+          fi
+
+      - name: Schema tests (local Postgres)
+        run: |
+          bash tools/test-schema.sh
+
       - name: Build web
         run: npm run build
 

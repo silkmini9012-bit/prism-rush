@@ -15,6 +15,9 @@ import type { Settings } from './ui/storage';
 import { storageOk } from './ui/storage';
 import { Progress, RunMode } from './ui/progress';
 import { buzz, hideNativeSplash, initPlatform, setHaptics, shareText } from './platform/platform';
+import { createBackend } from './platform/backend';
+import { Account, SubmitStatus } from './ui/account';
+import { AccountScreens } from './ui/accountScreens';
 
 declare const __APP_VERSION__: string;
 
@@ -63,7 +66,10 @@ const aim: AimState = { active: false, dx: 0, dy: -1 };
 const tmp = { x: 0, y: 0 };
 const hud: HudInfo = { dropLabels: [0, 1, 2, 3].map((n) => n <= 1 ? t('dropNext') : t('dropIn', { n })), best: data.best, levelLabel: t('level'), bestLabel: t('best'), hint: '' };
 
-const screens = new Screens(uiRoot, {
+let account: Account | null = null;
+let accountUi: AccountScreens | null = null;
+
+const screens: Screens = new Screens(uiRoot, {
   onPlay: () => startRun('normal'),
   onDaily: () => startRun(progress.dailyMode()),
   onPause: () => setPaused(true),
@@ -76,7 +82,9 @@ const screens = new Screens(uiRoot, {
   onBuy: (id, ev) => buyUpgrade(id, ev),
   onClaimChest: (ev) => claimChest(ev),
   onRevive: (yes) => answerRevive(yes),
-  onOpenLab: () => screens.openLab(() => ({ shards: data.shards, levels: data.upgrades })),
+  onOpenLab: (): void => screens.openLab(() => ({ shards: data.shards, levels: data.upgrades })),
+  onOpenAccount: (): void => accountUi?.open(),
+  onOpenLeaderboard: (): void => accountUi?.openLeaderboard('daily'),
 }, () => data.settings, () => ({
   current: data.settings.theme,
   unlocked: progress.unlockedThemes(),
@@ -122,6 +130,11 @@ function titleView(): TitleView {
     countdown: formatCountdown(progress.countdownMs),
     missions: missionViews(false),
     newBest: pendingBest,
+    account: {
+      nickname: account?.session?.nickname ?? null,
+      guest: account?.session?.guest ?? false,
+      local: (account?.mode ?? 'local') === 'local',
+    },
   };
 }
 
@@ -148,6 +161,7 @@ function buyUpgrade(id: UpgradeId, ev: MouseEvent): void {
   renderer.burstAtClient(ev.clientX, ev.clientY, BlockType.Split);
   screens.renderLab();
   screens.renderTitle(titleView());
+  account?.schedulePush();
 }
 
 function claimChest(ev: MouseEvent): void {
@@ -160,6 +174,7 @@ function claimChest(ev: MouseEvent): void {
     screens.toast(t('earned', { n }));
   }
   screens.renderTitle(titleView());
+  account?.schedulePush();
 }
 
 function checkMissionsLive(): void {
@@ -226,6 +241,7 @@ function abandonRun(): void {
   if (state === 'play' || state === 'paused' || state === 'revive' || state === 'dying') {
     progress.finishRun(game, mode);
     hud.best = data.best;
+    void submitRun(false);
   }
   screens.showPause(false);
   screens.showRevive(false);
@@ -284,7 +300,26 @@ function finishRun(): void {
     stats: t('stats', { level: game.level, combo: game.maxCombo, blocks: game.destroyed }),
   }, () => audio.hit(12));
   for (const id of r.newThemes) screens.toast(t('unlocked', { name: t(`t_${id}` as StrKey) }), 2600);
+  void submitRun(true);
   if (!storageOk) screens.toast(t('storageOff'), 3000);
+}
+
+function submitText(r: SubmitStatus): string {
+  switch (r.kind) {
+    case 'verified': return r.rank ? `🏆 ${t('submitRank', { n: r.rank })}` : t('submitVerified');
+    case 'queued': return t('submitQueued');
+    case 'skipped': return r.why === 'practice' ? t('submitPractice') : t('submitSignedOut');
+    case 'rejected': return r.reason === 'too-short' ? t('submitShort') : r.reason === 'duplicate-seed' ? t('submitDup') : t('submitCap');
+    case 'error': return t('submitError');
+  }
+}
+
+/** Ranked submission + progress push; `show` writes the outcome on the game-over card. */
+async function submitRun(show: boolean): Promise<void> {
+  if (!account) return;
+  const r = await account.submit(game, mode, game.seed);
+  if (show) screens.setSubmitNote(submitText(r));
+  account.schedulePush();
 }
 
 function applySettings(s: Settings): void {
@@ -489,6 +524,7 @@ if (debug) {
     progress,
     audio,
     hud,
+    get account() { return account; },
   };
 }
 
@@ -564,6 +600,17 @@ void initPlatform();
 hideNativeSplash();
 game.reset(progress.todayKey); // populated board behind the title, never simulated
 const launch = progress.onLaunch();
+// accounts/cloud: local by default; Supabase only when both env vars exist (dynamic import)
+const backendReady = createBackend().then(async (b) => {
+  account = new Account(b, progress, __APP_VERSION__);
+  accountUi = new AccountScreens(uiRoot, account, progress, {
+    click: () => audio.click(),
+    toast: (m) => screens.toast(m, 2200),
+    changed: () => { hud.best = data.best; if (state === 'title') screens.renderTitle(titleView()); },
+  });
+  account.onChange(() => { if (state === 'title') screens.renderTitle(titleView()); });
+  await account.init();
+}).catch((e) => console.warn('[prism] account init failed', e));
 requestAnimationFrame((n) => {
   last = n;
   requestAnimationFrame(frame);
@@ -571,6 +618,7 @@ requestAnimationFrame((n) => {
 window.setTimeout(() => {
   screens.hideSplash();
   goTitle();
+  void backendReady.then(() => { if (state === 'title') screens.renderTitle(titleView()); });
   if (launch.streak === 'shielded') screens.toast(t('shieldUsed'), 2600);
   else if (launch.streak === 'reset') screens.toast(t('streakReset'));
   if (launch.chest > 0) screens.showChest(launch.chest, launch.chestDay);

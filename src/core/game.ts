@@ -84,6 +84,8 @@ export class Game {
   /** 1→0 while the board slides down one row (render offsets blocks by this) */
   descendT = 0;
   turnTime = 0;
+  /** simulated seconds of play this run (excludes pause / menus) — submitted as duration_ms */
+  elapsed = 0;
   fastForward = false;
 
   private toFire = 0;
@@ -152,6 +154,7 @@ export class Game {
     this.pendingSplitGain = 0;
     this.eventCount = 0;
     this.turnTime = 0;
+    this.elapsed = 0;
     this.fastForward = false;
     this.pressure = levelParams(1).pressure;
     for (let i = 0; i < START_ROWS; i++) this.descend(false);
@@ -215,6 +218,7 @@ export class Game {
   /** Advance one fixed physics tick (PHYS_DT). */
   step(): void {
     const dt = PHYS_DT;
+    if (this.phase !== Phase.Over) this.elapsed += dt;
     for (const b of this.grid) if (b.flash > 0) b.flash -= dt;
     if (this.descendT > 0) this.descendT = Math.max(0, this.descendT - dt / DESCEND_TIME);
     if (this.phase !== Phase.Flying) return;
