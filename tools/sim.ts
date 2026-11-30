@@ -17,6 +17,7 @@ let perfects = 0;
 const runs = Number(process.argv[2] ?? 40);
 const AIM_SECONDS = 2.2; // human think + drag time per turn
 let totT = 0, totTurns = 0, totScore = 0, totLvl = 0, maxBalls = 0, prismSplits = 0, bombs = 0, combos = 0;
+let lv10 = 0, bosses = 0, bossSpawns = 0, maxLv = 0;
 let fevers = 0, feverPts = 0, refills = 0, mirrorBounces = 0, shieldBreaks = 0, mirrorShatters = 0;
 const durations: number[] = [];
 for (let i = 0; i < runs; i++) {
@@ -49,16 +50,21 @@ for (let i = 0; i < runs; i++) {
         if (e.type === Ev.MirrorBounce) mirrorBounces++;
         if (e.type === Ev.ShieldBreak) shieldBreaks++;
         if (e.type === Ev.MirrorShatter) mirrorShatters++;
+        if (e.type === Ev.BossSpawn) bossSpawns++;
       }
       g.eventCount = 0;
     }
     while (g.descendT > 0) { g.step(); simT += 1 / 120; }
+    // v1.4.0: the fever clock also runs while the player aims → step the sim through the think time
+    for (let k = 0; k < AIM_SECONDS * 120 && g.phase === Phase.Aim; k++) { g.step(); g.eventCount = 0; }
     simT += AIM_SECONDS;
     maxBalls = Math.max(maxBalls, g.ownedBalls);
   }
   void GRID_ROWS; void BlockType;
   durations.push(simT);
   fevers += g.fevers; feverPts += g.feverPoints;
+  if (g.level >= 10) lv10++;
+  bosses += g.bossesDowned; maxLv = Math.max(maxLv, g.level);
   totShards += shardsForRun(g.score, g.rowsCleared, g.level);
   totT += simT; totTurns += turns; totScore += g.score; totLvl += g.level;
 }
@@ -69,3 +75,4 @@ console.log(`perfects/run=${(perfects / runs).toFixed(1)}`);
 console.log(`shards/run=${(totShards / runs).toFixed(0)}`);
 console.log(`prismSplits/run=${(prismSplits / runs).toFixed(1)} explosions/run=${(bombs / runs).toFixed(1)} combo5+/run=${(combos / runs).toFixed(1)}`);
 console.log(`fevers/run=${(fevers / runs).toFixed(1)} feverShare=${((feverPts / Math.max(1, totScore)) * 100).toFixed(0)}% refills/run=${(refills / runs).toFixed(1)} mirrorBounces/run=${(mirrorBounces / runs).toFixed(1)} shieldBreaks/run=${(shieldBreaks / runs).toFixed(1)} mirrorShatters/run=${(mirrorShatters / runs).toFixed(1)}`);
+console.log(`LV10 reached: ${((lv10 / runs) * 100).toFixed(0)}% of runs · boss spawns/run=${(bossSpawns / runs).toFixed(2)} cores broken/run=${(bosses / runs).toFixed(2)} · max level ${maxLv}`);

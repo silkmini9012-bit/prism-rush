@@ -42,4 +42,13 @@
 - Mirrors never count for occupancy, lowest row, row clear or game over. Tests that hand-build sparse boards set `game.densityFloor = 0`.
 - Back-button rules are pure (`src/ui/backStack.ts`). Dismissable modals register with `registerBack()` in `screens.ts`; never handle back by toggling DOM directly.
 - All haptics go through `buzz()` (gate: 60 ms + 8/s, `src/core/haptics.ts`); only the settings preview may pass `force`.
-- Fever visuals: sprites only, no new particles; quality < 2 → border glow only.
+- Fever visuals: sprites only, no new particles; quality < 2 → viewport vignette (DOM `.fever-fx`) + HUD chip only.
+
+## Stage 5B additions
+- Fever clock is independent of the combo: 6 s guaranteed (runs in `Game.step`, aiming included, once per step — fast-forward never speeds it up); +0.5 s per block only while the combo continues (combo ≥ 2), ≤ 12 s from the start; ×2 for the whole fever (×3 at combo 9); one fever per combo chain (`combo === FEVER_COMBO`).
+- Block hp: `HP_TIER_SLOPE` 1.6 and `HP_MAX` 12 (NORMAL/TOUGH). Changing either → `npm run sim -- 200` (median 180–300 s), `npm run career` (Lab maxed 50–65), `npm run bounds` (0 violations).
+- BOSS CORE (`BlockType.Core`, 2×2 at cols `BOSS_COL`..+1) is queued when the level crosses a multiple of `BOSS_EVERY`; its row is `generateBossRow(seed, rowNumber, level)` — deterministic, never below LV10. Shared hp lives in `Game.bossHp`; damage goes through `damageCore()` only. Core shards (`game.bossShards`) are booked by `Progress.finishRun`.
+- Gimmick tips sit in the HUD top strip (world y 0–42, `.toast.tip`), never over the board.
+- Ball skins: unlock rules pure in `meta.ts` (`SKIN_RULES`, `buySkin`), looks in `src/render/skins.ts`. Skin decorations (sparkles / rings / afterimages) shrink with `renderer.quality`; sparkles go through the particle pool. The selected skin (`settings.ballSkin`) is device-only — never add it to cloud payloads.
+- Save schema is **v5** (`prismrush.v5`): `settings.ballSkin`, `skins`, `records.splits`. v1–v4 must keep loading.
+- Customize screen (`.modal.cosmetics`) and the GOLD confirm are back-registered modals; the preview canvas is drawn by `Renderer.drawSkinPreview` only while it is open.

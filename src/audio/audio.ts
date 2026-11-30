@@ -494,23 +494,112 @@ export class Audio {
 
   private lastGlint = 0;
 
-  /** MIRROR bounce: tiny bright glint (rate-limited) */
-  glint(): void {
+  /**
+   * MIRROR bounce (v1.4.0): its own material voice — a dry metallic "tick": four inharmonic sine
+   * partials (bell-like ratios) with a 60 ms decay + an 8 ms high-passed noise click. Rate-limited.
+   */
+  mirrorTick(): void {
     if (!this.ok()) return;
     const ctx = this.ctx!, t = ctx.currentTime;
-    if (t - this.lastGlint < 0.05) return;
+    if (t - this.lastGlint < 0.045) return;
     this.lastGlint = t;
-    const o = ctx.createOscillator();
+    this.mirrorTicks++;
     const gnode = ctx.createGain();
-    o.type = 'sine';
-    o.frequency.setValueAtTime(midiHz(100), t);
-    o.frequency.exponentialRampToValueAtTime(midiHz(107), t + 0.04);
-    gnode.gain.setValueAtTime(0.045, t);
-    gnode.gain.exponentialRampToValueAtTime(0.0001, t + 0.09);
-    o.connect(gnode).connect(this.sfx);
-    o.start(t);
-    o.stop(t + 0.1);
+    gnode.gain.setValueAtTime(0.09, t);
+    gnode.gain.exponentialRampToValueAtTime(0.0001, t + 0.07);
+    gnode.connect(this.sfx);
+    const base = 2350 * (1 + (Math.random() * 2 - 1) * 0.015);
+    for (const ratio of MIRROR_PARTIALS) {
+      const o = ctx.createOscillator();
+      o.type = 'sine';
+      o.frequency.value = base * ratio;
+      o.connect(gnode);
+      o.start(t);
+      o.stop(t + 0.08);
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = this.noise;
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.value = 6000;
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.06, t);
+    ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.008);
+    src.connect(hp).connect(ng).connect(this.sfx);
+    src.start(t, Math.random() * 0.5);
+    src.stop(t + 0.012);
   }
+
+  /** mirror ticks played (tests / debug) */
+  mirrorTicks = 0;
+
+  /** BOSS CORE entered: low two-note alarm */
+  bossSpawn(): void {
+    if (!this.ok()) return;
+    const ctx = this.ctx!, t = ctx.currentTime;
+    for (let i = 0; i < 2; i++) {
+      const o = ctx.createOscillator();
+      const f = ctx.createBiquadFilter();
+      const gnode = ctx.createGain();
+      o.type = 'sawtooth';
+      o.frequency.value = midiHz(i ? 45 : 50);
+      f.type = 'lowpass';
+      f.frequency.value = 900;
+      const st = t + i * 0.22;
+      gnode.gain.setValueAtTime(0.0001, st);
+      gnode.gain.linearRampToValueAtTime(0.14, st + 0.02);
+      gnode.gain.exponentialRampToValueAtTime(0.0001, st + 0.32);
+      o.connect(f).connect(gnode).connect(this.sfx);
+      o.start(st);
+      o.stop(st + 0.34);
+    }
+  }
+
+  /** BOSS CORE broken: sub drop + spectral shimmer sweep + bright chord, ~0.9 s */
+  bossDown(): void {
+    if (!this.ok()) return;
+    const ctx = this.ctx!, t = ctx.currentTime;
+    const sub = ctx.createOscillator();
+    const sg = ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(160, t);
+    sub.frequency.exponentialRampToValueAtTime(38, t + 0.4);
+    sg.gain.setValueAtTime(0.4, t);
+    sg.gain.exponentialRampToValueAtTime(0.0001, t + 0.5);
+    sub.connect(sg).connect(this.sfx);
+    sub.start(t);
+    sub.stop(t + 0.52);
+    [72, 79, 84, 88, 91].forEach((m, i) => {
+      const o = ctx.createOscillator();
+      const gnode = ctx.createGain();
+      o.type = i % 2 ? 'square' : 'triangle';
+      o.frequency.value = midiHz(m);
+      const st = t + 0.08 + i * 0.04;
+      gnode.gain.setValueAtTime(0.0001, st);
+      gnode.gain.linearRampToValueAtTime(0.06 * comboGain(m - 72), st + 0.01);
+      gnode.gain.exponentialRampToValueAtTime(0.0001, st + 0.8);
+      o.connect(gnode).connect(this.sfx);
+      o.start(st);
+      o.stop(st + 0.82);
+    });
+    const src = ctx.createBufferSource();
+    src.buffer = this.noise;
+    const f = ctx.createBiquadFilter();
+    f.type = 'bandpass';
+    f.Q.value = 2;
+    f.frequency.setValueAtTime(400, t);
+    f.frequency.exponentialRampToValueAtTime(10000, t + 0.7);
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.18, t);
+    ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.75);
+    src.connect(f).connect(ng).connect(this.sfx);
+    src.start(t, Math.random() * 0.3);
+    src.stop(t + 0.78);
+    this.bossDowns++;
+  }
+
+  /** boss stingers played (tests / debug) */
+  bossDowns = 0;
 
   /** SHIELD broke: metallic crash + low thump */
   shieldBreak(): void {
@@ -607,3 +696,6 @@ export class Audio {
     o.stop(t + 0.06);
   }
 }
+
+/** MIRROR tick partials (inharmonic, bell-like) */
+const MIRROR_PARTIALS = [1, 2.32, 3.67, 5.11];

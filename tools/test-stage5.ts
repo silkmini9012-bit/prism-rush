@@ -78,7 +78,8 @@ function chain(g: Game, n: number): void {
   let k = 0;
   const next = (): void => { I(g).destroy(Math.floor(k / COLS), k % COLS); k++; };
   for (let i = 0; i < 5; i++) next();
-  for (let t = 0; t < 48 && g.fever; t++) { next(); for (let s = 0; s < 36; s++) I(g).tick(PHYS_DT); } // a block every 0.3 s
+  g.phase = Phase.Aim; // the fever clock runs in step() (aim + flight); Aim keeps the board still
+  for (let t = 0; t < 48 && g.fever; t++) { next(); for (let s = 0; s < 36; s++) g.step(); } // a block every 0.3 s
   check('fever: never longer than 12 s from its start (combo kept alive)', !g.fever && g.feverAge <= FEVER_MAX + 1e-6 && g.feverAge >= FEVER_MAX - 0.31,
     `age=${g.feverAge.toFixed(2)}`);
   check('fever: ending by timer reports v=1', events(g, Ev.FeverEnd).some((e) => e.v === 1));
@@ -89,7 +90,8 @@ function chain(g: Game, n: number): void {
   for (let i = 0; i < 5; i++) I(g).destroy(0, i);
   g.eventCount = 0;
   let t = 0;
-  while (g.fever && t < 20) { g.comboTimer = 1; I(g).tick(PHYS_DT); t += PHYS_DT; }
+  g.phase = Phase.Aim;
+  while (g.fever && t < 20) { g.comboTimer = 1; g.step(); t += PHYS_DT; }
   check('fever: base clock = 6 s', Math.abs(t - FEVER_BASE) < 2 * PHYS_DT, t.toFixed(3));
 }
 {
@@ -97,12 +99,12 @@ function chain(g: Game, n: number): void {
   for (let i = 0; i < 5; i++) I(g).destroy(0, i);
   g.eventCount = 0;
   let t = 0;
-  while (g.fever && t < 5) { I(g).tick(PHYS_DT); t += PHYS_DT; }
-  check('fever: combo break (window expires) ends it at once (v=0)', !g.fever && g.combo === 0 && t < 0.6 && events(g, Ev.FeverEnd)[0]?.v === 0, t.toFixed(3));
+  for (let i = 0; i < 120; i++) I(g).tick(PHYS_DT); // 1 s of flight: the combo window expires
+  check('fever (v1.4.0): a combo break no longer ends it', g.fever && g.combo === 0 && events(g, Ev.FeverEnd).length === 0);
   const h = fresh(); chain(h, 5);
   for (let i = 0; i < 5; i++) I(h).destroy(0, i);
   I(h).endTurn();
-  check('fever: turn end (combo reset) ends it too', !h.fever && h.phase === Phase.Aim);
+  check('fever (v1.4.0): turn end (combo reset) keeps it running', h.fever && h.phase === Phase.Aim);
 }
 {
   // same rules in every mode: neutral loadout (daily / practice) vs a maxed Lab
@@ -396,7 +398,7 @@ function botRun(seed: string): string {
 {
   const v3 = { v: 3, best: 777, plays: 5, tutorialDone: true, settings: { haptics: 1 } };
   const m = migrate(v3);
-  check('save v4: v3 → v4 adds empty tips, keeps fields', m.v === 4 && SAVE_VERSION === 4 && m.tips.length === 0 && m.best === 777 && m.settings.haptics === 1);
+  check('save v4: v3 → v4 adds empty tips, keeps fields', m.v === 5 && SAVE_VERSION === 5 && m.tips.length === 0 && m.best === 777 && m.settings.haptics === 1);
   check('save v4: tips validated (unknown ids / junk dropped)', migrate({ tips: ['mirror', 'evil', 3, 'fever'] }).tips.join() === 'fever,mirror' && migrate({ tips: 'x' }).tips.length === 0);
   const s = defaultSave();
   check('save v4: a tip is taken once', takeTip(s, 'fever') === true && takeTip(s, 'fever') === false && s.tips.join() === 'fever');

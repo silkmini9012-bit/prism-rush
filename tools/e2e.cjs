@@ -46,8 +46,8 @@ async function forceGameOver(page) {
     await p.goto(URL); await p.waitForTimeout(1300);
     const best = await p.locator('.title-best').textContent();
     ok('v1 save migrated (best 4,170 kept)', /4,170/.test(best || ''), best);
-    const v3 = await p.evaluate(() => JSON.parse(localStorage.getItem('prismrush.v4') || '{}'));
-    ok('v1 → v4 written with music=false preserved, veteran skips tutorial', v3.v === 4 && v3.settings && v3.settings.music === false && v3.tutorialDone === true);
+    const v3 = await p.evaluate(() => JSON.parse(localStorage.getItem('prismrush.v5') || '{}'));
+    ok('v1 → v5 written with music=false preserved, veteran skips tutorial', v3.v === 5 && v3.settings && v3.settings.music === false && v3.tutorialDone === true);
     await ctx.close();
   }
 
@@ -184,10 +184,12 @@ async function forceGameOver(page) {
   ok('revive resumes the run with bottom rows cleared', (await page.evaluate(() => window.__prism.state)) === 'play' && (await page.evaluate(() => window.__prism.game.lowestRow())) < 6);
   await page.getByRole('button', { name: 'PAUSED' }).click();
   await page.getByRole('button', { name: 'Settings' }).click();
+  await page.click('[data-testid=open-cosmetics]'); await page.waitForTimeout(250);
   ok('locked theme (gold) disabled', await page.locator('[data-testid=theme-gold]').isDisabled());
   await page.click('[data-testid=theme-sunset]');
   await page.waitForTimeout(200);
   ok('theme switched to sunset (streak 3 unlock)', (await page.evaluate(() => window.__prism.progress.data.settings.theme)) === 'sunset');
+  await page.click('[data-testid=cos-close]'); await page.waitForTimeout(250);
   await page.getByRole('button', { name: 'Close' }).last().click();
   await page.getByRole('button', { name: 'Resume' }).click();
   await page.waitForTimeout(500);
@@ -319,7 +321,7 @@ async function forceGameOver(page) {
     await fp.waitForFunction(() => window.__prism.progress.data.tutorialDone, null, { timeout: 15000 });
     const ft = await fp.evaluate(() => ({ d: window.__prism.game.destroyed, p: window.__prism.game.prismsDestroyed, t: window.__prism.game.elapsed, s: window.__prism.progress.data.shards, r: window.__prism.progress.data.tutorialRewarded }));
     ok('S4 first break + first split well inside 45 s', ft.d >= 1 && ft.p >= 1 && ft.t < 45, JSON.stringify(ft));
-    ok('S4 tutorial complete → +30 shards, saved', ft.r === true && ft.s === shards0 + 30 && (await fp.evaluate(() => JSON.parse(localStorage.getItem('prismrush.v4')).tutorialDone)));
+    ok('S4 tutorial complete → +30 shards, saved', ft.r === true && ft.s === shards0 + 30 && (await fp.evaluate(() => JSON.parse(localStorage.getItem('prismrush.v5')).tutorialDone)));
     await fp.waitForTimeout(250);
     ok('S4 tutorial card hidden after completion', !(await fp.locator('.tutorial').isVisible()));
     // material SFX: a TOUGH block in the path uses the metal voice
@@ -341,7 +343,9 @@ async function forceGameOver(page) {
     await fp.click('[data-testid=set-preview]');
     await fp.click('[data-testid=set-reduceShake]');
     await fp.click('[data-testid=haptics-1]');
+    await fp.click('[data-testid=open-cosmetics]'); await fp.waitForTimeout(250);
     await fp.click('[data-testid=theme-cbDeut]');
+    await fp.click('[data-testid=cos-close]'); await fp.waitForTimeout(250);
     await fp.click('[data-testid=quality-low]');
     const st = await fp.evaluate(() => ({ s: window.__prism.progress.data.settings, prev: window.__prism.renderer.showPreview, shake: window.__prism.renderer.shakeScale, q: window.__prism.renderer.quality }));
     ok('S4 next-row preview toggle', st.s.preview === false && st.prev === false);
@@ -590,27 +594,36 @@ async function forceGameOver(page) {
       for (let r = 0; r < 9; r++) for (let c = 0; c < 7; c++) { const b = g.cell(r, c); b.alive = r >= 1 && r <= 6; b.type = 0; b.hp = b.maxHp = 1; b.fuse = -1; }
       window.__fx = { feverA: 0, maxP: 0, popups: 0 };
       const R = window.__prism.renderer; const pop = R.popup.bind(R);
-      R.popup = (x, y, text, ...rest) => { if (text === 'PRISM OVERDRIVE') window.__fx.popups++; pop(x, y, text, ...rest); };
+      R.popup = (x, y, text, ...rest) => { if (text === 'PRISM OVERDRIVE') { window.__fx.popups++; window.__fx.banner = rest; } pop(x, y, text, ...rest); };
+      const sf = R.setFever.bind(R); R.setFever = (on) => { sf(on); if (on) window.__fx.white = R.whiteFrame; };
+      const chip = R.drawFeverChip.bind(R); window.__fx.chips = 0; R.drawFeverChip = (...a) => { window.__fx.chips++; chip(...a); };
       const t0 = performance.now();
       const tick = () => { window.__fx.feverA = Math.max(window.__fx.feverA, R.feverA); window.__fx.maxP = Math.max(window.__fx.maxP, R.particles.count); if (performance.now() - t0 < 20000) requestAnimationFrame(tick); };
       requestAnimationFrame(tick);
     });
     const aud0 = await p.evaluate(() => window.__prism.audio.fevers);
-    await drag(p, 195, 700, 175, 330);
+    await drag(p, 195, 700, 120, 420); // angled: balls spread across the rows (a straight shot just digs one shaft)
     await p.waitForFunction(() => window.__prism.game.fever, null, { timeout: 15000 }).catch(() => undefined);
     await p.waitForTimeout(250);
     await p.screenshot({ path: `${OUT}/s5-fever.png` });
     const fv = await p.evaluate(() => ({ fevers: window.__prism.game.fevers, pts: window.__prism.game.feverPoints, fa: window.__fx.feverA, pop: window.__fx.popups }));
     ok('S5 fever: combo 5 → PRISM OVERDRIVE (banner once, glow ramps in, score bonus)', fv.fevers >= 1 && fv.pop >= 1 && fv.fa > 0.9 && fv.pts > 0, JSON.stringify(fv));
     ok('S5 fever: stinger played', (await p.evaluate(() => window.__prism.audio.fevers)) > aud0);
+    const vig = await p.evaluate(() => { const v = document.querySelector('[data-testid=fever-vignette]'); const r = v.getBoundingClientRect(); return { on: v.classList.contains('on'), op: +getComputedStyle(v).opacity, full: r.width === innerWidth && r.height === innerHeight }; });
+    ok('S5B fever: viewport vignette element on (covers the whole viewport, not the board)', vig.on && vig.full && vig.op > 0.5, JSON.stringify(vig));
+    const fx2 = await p.evaluate(() => ({ b: window.__fx.banner, w: window.__fx.white, c: window.__fx.chips }));
+    ok('S5B fever: banner 0.8 s and large (≥ 60), 1-frame white flash, centre-top chip drawn', fx2.b && fx2.b[2] === 0.8 && fx2.b[1] >= 60 && fx2.w === true && fx2.c > 5, JSON.stringify(fx2));
     const tip = (await p.locator('[data-testid=tip]').textContent()) || '';
-    const tipBox = await p.evaluate(() => { const r = document.querySelector('[data-testid=tip]').getBoundingClientRect(); const R = window.__prism.renderer, o = { x: 0, y: 0 }; R.toClient(0, 1092, o); const top = o.y; R.toClient(0, 1212, o); return { top: r.top, bottom: r.bottom, danger: top, floor: o.y }; });
-    ok('S5 tips: placed between the danger line and the floor (never over the board)', tipBox.top >= tipBox.danger - 1 && tipBox.bottom <= tipBox.floor + 1, JSON.stringify(tipBox));
-    ok('S5 fever: first overdrive shows the one-line tip, saved once', /OVERDRIVE/.test(tip) && (await p.evaluate(() => JSON.parse(localStorage.getItem('prismrush.v4')).tips.includes('fever'))), tip);
+    const tipBox = await p.evaluate(() => { const r = document.querySelector('[data-testid=tip]').getBoundingClientRect(); const R = window.__prism.renderer, o = { x: 0, y: 0 }; R.toClient(0, 0, o); const top = o.y; R.toClient(0, 42, o); return { top: r.top, bottom: r.bottom, band: top, bandEnd: o.y }; });
+    ok('S5B tips: in the HUD top strip above the score (world y 0–42), never over the board or the drag area', tipBox.top >= tipBox.band - 1 && tipBox.bottom <= tipBox.bandEnd + 1, JSON.stringify(tipBox));
+    ok('S5 fever: first overdrive shows the one-line tip, saved once', /OVERDRIVE/.test(tip) && (await p.evaluate(() => JSON.parse(localStorage.getItem('prismrush.v5')).tips.includes('fever'))), tip);
     await p.waitForFunction(() => window.__prism.game.canFire(), null, { timeout: 40000 });
+    ok('S5B fever: survives the end of the volley (combo reset) — clock keeps running', await p.evaluate(() => window.__prism.game.fever || window.__prism.game.feverAge >= 5.9));
+    await p.waitForFunction(() => !window.__prism.game.fever, null, { timeout: 15000 });
     await p.waitForTimeout(450);
-    const after = await p.evaluate(() => ({ f: window.__prism.game.fever, a: window.__prism.renderer.feverA, maxP: window.__fx.maxP }));
-    ok('S5 fever: ends with the combo, visuals fade out within 0.3 s', !after.f && after.a === 0, JSON.stringify(after));
+    const after = await p.evaluate(() => ({ f: window.__prism.game.fever, a: window.__prism.renderer.feverA, maxP: window.__fx.maxP, age: window.__prism.game.feverAge }));
+    ok('S5B fever: ends on its clock (≥ 6 s), visuals fade out within 0.3 s', !after.f && after.a === 0 && after.age >= 5.9, JSON.stringify(after));
+    ok('S5B fever: vignette gone after the fever', await p.evaluate(() => !document.querySelector('[data-testid=fever-vignette]').classList.contains('on') && +getComputedStyle(document.querySelector('[data-testid=fever-vignette]')).opacity < 0.05));
     ok('S5 fever: particles stay under the 600 cap', after.maxP <= 600, String(after.maxP));
     const spawn = await p.evaluate(() => { const R = window.__prism.renderer; const n = R.particles.count; R.setFever(true); const m = R.particles.count; R.setFever(false); return m - n; });
     ok('S5 fever: switching overdrive on spawns no extra particles (glow is sprite-only)', spawn === 0);
@@ -623,7 +636,7 @@ async function forceGameOver(page) {
       R.setFever(false); R.quality = q; R.drawFeverBackdrop = a; R.drawFeverBorder = b;
       return { bd, bo };
     });
-    ok('S5 fever: low quality keeps only the border glow (no backdrop / vignette)', lowq.bd === 0 && lowq.bo > 3, JSON.stringify(lowq));
+    ok('S5B fever: auto-lowered quality drops the backdrop + glow heads (viewport vignette only)', lowq.bd === 0 && lowq.bo === 0, JSON.stringify(lowq));
     // MIRROR: unbreakable, bounces the ball, one-line tip on first sight
     await p.waitForFunction(() => window.__prism.game.canFire(), null, { timeout: 20000 });
     await p.evaluate(() => {
@@ -631,12 +644,12 @@ async function forceGameOver(page) {
       for (const b of g.grid) b.alive = false;
       const put = (r, c, t, hp) => { const b = g.cell(r, c); b.alive = true; b.type = t; b.hp = b.maxHp = hp; b.fuse = -1; };
       put(5, 3, 5, 1); put(0, 0, 0, 1);
-      window.__mb = 0; const gl = window.__prism.audio.glint.bind(window.__prism.audio); window.__prism.audio.glint = () => { window.__mb++; gl(); };
+      window.__mb = 0; const gl = window.__prism.audio.mirrorTick.bind(window.__prism.audio); window.__prism.audio.mirrorTick = () => { window.__mb++; gl(); };
     });
     await drag(p, 195, 700, 196, 300);
     await p.waitForFunction(() => window.__prism.game.canFire(), null, { timeout: 30000 });
     const mir = await p.evaluate(() => ({ bounces: window.__mb, alive: window.__prism.game.grid.some((b) => b.alive && b.type === 5), tips: window.__prism.progress.data.tips }));
-    ok('S5 mirror: ball bounces off (glint), mirror survives the hit', mir.bounces >= 1 && mir.alive, JSON.stringify(mir));
+    ok('S5B mirror: ball bounces off (metallic tick voice), mirror survives the hit', mir.bounces >= 1 && mir.alive, JSON.stringify(mir));
     ok('S5 mirror: first appearance → one-line tip saved', mir.tips.includes('mirror'));
     // SHIELD: the protected block keeps standing with stored damage; gold rim rendered
     await p.evaluate(() => {
@@ -667,6 +680,156 @@ async function forceGameOver(page) {
     const mnum = await p.locator('.missions .mission-num').allTextContents();
     ok('S5 missions: progress reads "current / goal" with its unit (e.g. LV 1 / 4)', mnum.length === 3 && mnum.every((x) => /^(LV |×)?[\d,]+ \/ (×)?[\d,]+( pts| balls| rows| blocks)?$/.test(x)), JSON.stringify(mnum));
     await c5.close();
+  }
+
+  // ───────────── stage 5B: fever clock, shield/mirror reads, hover angle, boss core, cosmetics ─────────────
+  {
+    const cb = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'en-US', deviceScaleFactor: 1 });
+    await cb.addInitScript(() => {
+      if (!sessionStorage.getItem('s5b')) {
+        sessionStorage.setItem('s5b', '1');
+        localStorage.setItem('prismrush.v4', JSON.stringify({ v: 4, shards: 520, plays: 4, tutorialDone: true, totalDestroyed: 120, tips: ['fever', 'mirror', 'shield'], records: { prisms: 40 } }));
+      }
+    });
+    const p = await cb.newPage(); watch(p, 'stage5b');
+    await boot(p);
+    const sv = await p.evaluate(() => { const d = window.__prism.progress.data; return { v: JSON.parse(localStorage.getItem('prismrush.v5') || '{}').v, skin: d.settings.ballSkin, splits: d.records.splits, shards: d.shards }; });
+    ok('S5B save: v4 → v5 in a real browser (orb skin, splits seeded from prisms)', sv.v === 5 && sv.skin === 'orb' && sv.splits === 40, JSON.stringify(sv));
+    // ── cosmetics: open from the hub, preview animates, locked skins show their goal
+    await p.click('[data-testid=customize]'); await p.waitForTimeout(400);
+    ok('S5B cosmetics: opens from the hub (back-registered modal)', (await p.locator('.modal.cosmetics').isVisible()) && (await p.evaluate(() => document.querySelector('.modal.cosmetics').dataset.back === 'cosmetics')));
+    ok('S5B cosmetics: 8 themes + 6 ball skins in 2-column grids', (await p.locator('.cos-grid').count()) === 2 && (await p.locator('[data-testid^=theme-]').count()) === 8 && (await p.locator('[data-testid^=skin-]:not([data-testid=skin-preview]):not([data-testid^=skin-buy])').count()) === 6 &&
+      (await p.evaluate(() => getComputedStyle(document.querySelector('.cos-grid')).gridTemplateColumns.split(' ').length)) === 2);
+    const px = await p.evaluate(async () => {
+      const cv = document.querySelector('[data-testid=skin-preview]'); const g = cv.getContext('2d');
+      const sample = () => { const d = g.getImageData(0, 0, cv.width, 172).data; let h = 0, lit = 0; for (let i = 0; i < d.length; i += 64) { h = (h * 31 + d[i] + d[i + 1] * 7) >>> 0; if (d[i] + d[i + 1] + d[i + 2] > 300) lit++; } return { h, lit }; };
+      const a = sample(); await new Promise((r) => setTimeout(r, 300)); const b = sample(); return { moved: a.h !== b.h, lit: b.lit };
+    });
+    ok('S5B cosmetics: preview canvas draws a bouncing ball (pixels change frame to frame)', px.moved && px.lit > 0, JSON.stringify(px));
+    ok('S5B cosmetics: COMET locked at 120/300 blocks with its goal + progress', (await p.locator('[data-testid=skin-comet]').isDisabled()) && /300/.test((await p.locator('[data-testid=skin-comet]').textContent()) || '') && /120/.test((await p.locator('[data-testid=skin-comet]').textContent()) || ''));
+    ok('S5B cosmetics: STAR / SHARD / ORBIT locked; ORB in use', (await p.locator('[data-testid=skin-star]').isDisabled()) && (await p.locator('[data-testid=skin-shard]').isDisabled()) && (await p.locator('[data-testid=skin-orbit]').isDisabled()) &&
+      /In use/.test((await p.locator('[data-testid=skin-orb]').textContent()) || ''));
+    // reach the comet goal → unlocks → select (saved at once, renderer switches)
+    await p.evaluate(() => { window.__prism.progress.data.totalDestroyed = 300; });
+    await p.click('[data-testid=cos-close]'); await p.waitForTimeout(250);
+    await p.click('[data-testid=customize]'); await p.waitForTimeout(300);
+    await p.click('[data-testid=skin-comet]'); await p.waitForTimeout(150);
+    const sel = await p.evaluate(() => ({ s: JSON.parse(localStorage.getItem('prismrush.v5')).settings.ballSkin, r: window.__prism.renderer.skin.id }));
+    ok('S5B cosmetics: COMET unlocks at 300 blocks, selecting saves immediately + switches the renderer', sel.s === 'comet' && sel.r === 'comet', JSON.stringify(sel));
+    await p.click('[data-testid=theme-ice]'); await p.waitForTimeout(150);
+    ok('S5B cosmetics: theme selection saved immediately', (await p.evaluate(() => JSON.parse(localStorage.getItem('prismrush.v5')).settings.theme)) === 'ice');
+    // GOLD: 400 shards, confirm modal; back closes the confirm first
+    const sh0 = await p.evaluate(() => window.__prism.progress.data.shards); // 520 + today's chest
+    ok('S5B cosmetics: GOLD shows its price and is buyable with ≥ 400 shards', /400/.test((await p.locator('[data-testid=skin-gold]').textContent()) || '') && (await p.locator('[data-testid=skin-gold]').isEnabled()));
+    await p.click('[data-testid=skin-gold]'); await p.waitForTimeout(250);
+    ok('S5B cosmetics: GOLD purchase asks for confirmation', await p.locator('.modal.skin-confirm').isVisible());
+    await p.evaluate(() => window.__prism.back()); await p.waitForTimeout(250);
+    ok('S5B back: closes only the confirm (customize stays open), nothing bought', !(await p.locator('.modal.skin-confirm').isVisible()) && (await p.locator('.modal.cosmetics').isVisible()) &&
+      (await p.evaluate(() => window.__prism.progress.data.shards)) === sh0);
+    await p.click('[data-testid=skin-gold]'); await p.waitForTimeout(250);
+    await p.click('[data-testid=skin-buy-yes]'); await p.waitForTimeout(250);
+    const gold = await p.evaluate(() => { const d = JSON.parse(localStorage.getItem('prismrush.v5')); return { shards: d.shards, skins: d.skins, skin: d.settings.ballSkin, r: window.__prism.renderer.skin.id }; });
+    ok('S5B cosmetics: GOLD bought (−400 shards), owned and in use', gold.shards === sh0 - 400 && gold.skins.join() === 'gold' && gold.skin === 'gold' && gold.r === 'gold', JSON.stringify(gold));
+    await p.click('[data-testid=skin-gold]'); await p.waitForTimeout(150);
+    ok('S5B cosmetics: an owned GOLD never charges twice', (await p.evaluate(() => window.__prism.progress.data.shards)) === sh0 - 400 && !(await p.locator('.modal.skin-confirm').isVisible()));
+    await p.click('[data-testid=skin-comet]'); await p.waitForTimeout(100);
+    await p.screenshot({ path: `${OUT}/s5b-cosmetics.png` });
+    await p.evaluate(() => window.__prism.back()); await p.waitForTimeout(250);
+    ok('S5B back: customize closes, hub stays', !(await p.locator('.modal.cosmetics').isVisible()) && (await st(p)) === 'title');
+    // restart keeps the choice
+    await p.reload(); await p.waitForTimeout(1400);
+    if (await p.locator('[data-testid=claim]').isVisible()) await p.click('[data-testid=claim]');
+    const kept = await p.evaluate(() => ({ s: window.__prism.progress.data.settings.ballSkin, r: window.__prism.renderer.skin.id, t: window.__prism.progress.data.settings.theme }));
+    ok('S5B cosmetics: skin + theme survive an app restart', kept.s === 'comet' && kept.r === 'comet' && kept.t === 'ice', JSON.stringify(kept));
+    // settings → Customize entry point (themes moved out of settings)
+    await p.locator('.gear').click(); await p.waitForTimeout(250);
+    ok('S5B settings: theme grid replaced by a Customize button', (await p.locator('.settings [data-testid=open-cosmetics]').isVisible()) && (await p.locator('.settings .theme-grid').count()) === 0);
+    await p.click('[data-testid=open-cosmetics]'); await p.waitForTimeout(250);
+    await p.evaluate(() => window.__prism.back()); await p.waitForTimeout(250);
+    ok('S5B back: customize over settings closes customize only', !(await p.locator('.modal.cosmetics').isVisible()) && (await p.locator('.modal.settings').isVisible()));
+    await p.evaluate(() => window.__prism.back()); await p.waitForTimeout(250);
+
+    // ── in game: skins draw, sparkle only for star/gold, shield dashes + links, hover angle
+    await play(p);
+    const sk = await p.evaluate(async () => {
+      const R = window.__prism.renderer, g = window.__prism.game;
+      const out = {};
+      for (const id of ['orb', 'comet', 'star', 'shard', 'orbit', 'gold']) {
+        R.setSkin(id);
+        const b = g.balls[0]; Object.assign(b, { active: true, x: 300, y: 800, px: 300, py: 800, vx: 600, vy: -900, temp: false });
+        const n0 = R.particles.count; R.tickSkin(g.balls, 0.5); out[id] = R.particles.count - n0;
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        b.active = false;
+      }
+      const q = R.quality; R.quality = 0; R.setSkin('star'); const b = g.balls[0]; b.active = true; const n1 = R.particles.count; R.tickSkin(g.balls, 0.5); out.lowQ = R.particles.count - n1; b.active = false; R.quality = q;
+      R.setSkin(window.__prism.progress.data.settings.ballSkin);
+      return out;
+    });
+    ok('S5B skins: all six draw in game; sparkles only STAR / GOLD; none at low quality', sk.orb === 0 && sk.comet === 0 && sk.star > 0 && sk.gold > 0 && sk.shard === 0 && sk.orbit === 0 && sk.lowQ === 0, JSON.stringify(sk));
+    await p.evaluate(() => {
+      const g = window.__prism.game; g.pressure = 3; g.ownedBalls = 1;
+      for (const b of g.grid) b.alive = false;
+      const put = (r, c, t, hp) => { const b = g.cell(r, c); b.alive = true; b.type = t; b.hp = b.maxHp = hp; b.fuse = -1; };
+      put(4, 3, 6, 2); put(4, 2, 0, 3); put(5, 3, 0, 3); put(0, 0, 0, 1); put(2, 5, 5, 1);
+      const R = window.__prism.renderer; window.__d = { dash: 0, links: 0 };
+      const d = R.dashedRect.bind(R); R.dashedRect = (...a) => { window.__d.dash++; d(...a); };
+      const l = R.drawShieldLinks.bind(R); R.drawShieldLinks = (...a) => { window.__d.links++; l(...a); };
+    });
+    await p.waitForTimeout(300);
+    const sd = await p.evaluate(() => window.__d);
+    ok('S5B shield: protected blocks get gold dashed borders + threads from the shield', sd.dash >= 2 * 5 && sd.links > 5, JSON.stringify(sd));
+    // shield hit → ripple (two rings)
+    const rip = await p.evaluate(() => { const R = window.__prism.renderer; const n = R.particles.count; R.ripple(350, 600, '#ffcc54'); return R.particles.count - n; });
+    ok('S5B shield: hit ripple = 2 rings', rip === 2);
+    // mirror bounce = its own metallic voice + light skim
+    const mt = await p.evaluate(() => { const a = window.__prism.audio, R = window.__prism.renderer; const t0 = a.mirrorTicks, n = R.particles.count; a.mirrorTick(); R.mirrorGlint(300, 500); return { tick: a.mirrorTicks - t0, fx: R.particles.count - n }; });
+    ok('S5B mirror: metallic tick counted + skim particles (sparks + ray)', mt.tick === 1 && mt.fx >= 2, JSON.stringify(mt));
+    // hover: guide + angle label (mouse only)
+    await p.evaluate(() => { const R = window.__prism.renderer; window.__deg = ''; const ft = R.ctx.fillText.bind(R.ctx); R.ctx.fillText = (txt, ...a) => { if (/^\d+°$/.test(txt)) window.__deg = txt; return ft(txt, ...a); }; });
+    await p.mouse.move(120, 500); await p.mouse.move(130, 480, { steps: 3 }); await p.waitForTimeout(150);
+    const hv = await p.evaluate(() => ({ h: window.__prism.aim.hover, deg: window.__deg, dx: window.__prism.aim.dx, dy: window.__prism.aim.dy }));
+    const expDeg = Math.round(Math.atan2(-hv.dy, hv.dx) * 180 / Math.PI);
+    ok('S5B hover aim: dotted guide + impact ring + launch angle label', hv.h && hv.deg === `${expDeg}°`, JSON.stringify(hv));
+    await p.screenshot({ path: `${OUT}/s5b-hover-angle.png` });
+    await p.mouse.move(195, 30);
+
+    // ── BOSS CORE: queued at LV10, 2×2 core, HUD bar, forced drop, break → bonus + shards + slow-mo + flash + stinger
+    await p.waitForFunction(() => window.__prism.game.canFire(), null, { timeout: 20000 });
+    await p.evaluate(() => {
+      const g = window.__prism.game; for (const b of g.grid) b.alive = false;
+      const put = (r, c, t, hp) => { const b = g.cell(r, c); b.alive = true; b.type = t; b.hp = b.maxHp = hp; b.fuse = -1; };
+      put(3, 0, 0, 50); put(3, 6, 0, 50);
+      g.level = 10; g.rowsCleared = 45; g.queueBoss(); g.pressure = 1;
+      const R = window.__prism.renderer; window.__bb = 0; const bb = R.drawBossBar.bind(R); R.drawBossBar = (...a) => { window.__bb++; bb(...a); };
+    });
+    ok('S5B boss: LV10 queues the boss row (preview shows the core)', await p.evaluate(() => window.__prism.game.bossPending && window.__prism.game.nextRow[2] === 7 && window.__prism.game.nextRow[3] === 7));
+    await drag(p, 195, 700, 196, 300);
+    await p.waitForFunction(() => window.__prism.game.bossActive, null, { timeout: 30000 });
+    await p.waitForFunction(() => window.__prism.game.canFire(), null, { timeout: 30000 });
+    await p.waitForTimeout(300);
+    const bs = await p.evaluate(() => { const g = window.__prism.game; return { hp: g.bossHp, max: g.bossMaxHp, row: g.bossRow, cells: g.grid.filter((b) => b.alive && b.type === 7).length, bar: window.__bb, tip: window.__prism.progress.data.tips.includes('boss') }; });
+    ok('S5B boss: 2×2 CORE on the board (hp 8), HUD boss bar drawn, one-time tip', bs.cells === 4 && bs.hp === 8 && bs.max === 8 && bs.bar > 3 && bs.tip, JSON.stringify(bs));
+    await p.screenshot({ path: `${OUT}/s5b-boss.png` });
+    const row0 = bs.row;
+    await p.evaluate(() => { const g = window.__prism.game; g.pressure = 3; g.ownedBalls = 1; });
+    await drag(p, 195, 700, 40, 640);
+    await p.waitForFunction(() => window.__prism.game.canFire(), null, { timeout: 30000 });
+    ok('S5B boss: a live core forces the board down every turn', (await p.evaluate(() => window.__prism.game.bossRow)) === row0 + 1);
+    const br = await p.evaluate(async () => {
+      const g = window.__prism.game, a = window.__prism.audio, R = window.__prism.renderer;
+      const s0 = g.score, d0 = a.bossDowns; let flash = 0, rings = 0;
+      const fl = R.flash.bind(R); R.flash = (v) => { flash = Math.max(flash, v); fl(v); };
+      const pw = R.prismWave.bind(R); R.prismWave = (...x) => { rings++; pw(...x); };
+      g.phase = 1; g.damage(g.bossRow, 2, 99, 300, 400);
+      const bonus = g.score - s0;
+      await new Promise((r) => setTimeout(r, 200));
+      return { active: g.bossActive, downed: g.bossesDowned, shards: g.bossShards, bonus, lv: g.level, stinger: a.bossDowns - d0, flash, rings };
+    });
+    ok('S5B boss: core break → +500×LV, +15 shards, prism wave, full flash, stinger', !br.active && br.downed === 1 && br.shards === 15 && br.bonus >= 500 * br.lv && br.rings === 1 && br.flash >= 1 && br.stinger === 1, JSON.stringify(br));
+    await forceGameOver(p);
+    const fin = await p.evaluate(() => ({ shown: Number(document.querySelector('.over-shards').dataset.final), boss: window.__prism.game.bossShards }));
+    ok('S5B boss: core shards booked on the run result', fin.boss === 15 && fin.shown >= 15, JSON.stringify(fin));
+    await cb.close();
   }
   // touch never hovers
   {
@@ -709,6 +872,14 @@ async function forceGameOver(page) {
       return { top: n.top, bottom: n.bottom, bandTop: a.y, wall: b.y };
     });
     ok(`S5 safe area ${tag}: quality notice fully inside the HUD band above the board`, N.bottom <= N.wall + 0.5 && N.top >= N.bandTop - 0.5, JSON.stringify(N));
+    await p.evaluate(() => window.__prism.tip('SHIELD: gold-dashed blocks can’t break — break the shield first'));
+    await p.waitForTimeout(250);
+    const T = await p.evaluate(() => {
+      const n = document.querySelector('[data-testid=tip]').getBoundingClientRect(); const R = window.__prism.renderer, a = { x: 0, y: 0 }, b = { x: 0, y: 0 }, c = { x: 0, y: 0 };
+      R.toClient(0, 0, a); R.toClient(0, 42, b); R.toClient(0, 178, c);
+      return { top: n.top, bottom: n.bottom, band: a.y, bandEnd: b.y, board: c.y, w: n.width };
+    });
+    ok(`S5B safe area ${tag}: gimmick tip inside the HUD top strip, never over the board`, T.top >= T.band - 0.5 && T.bottom <= T.bandEnd + 0.5 && T.bottom < T.board && T.w > 40, JSON.stringify(T));
     await p.getByRole('button', { name: 'PAUSED' }).click(); await p.waitForTimeout(250);
     const M = await p.evaluate(() => { const bs = [...document.querySelectorAll('.modal:not(.hidden) .card .btn')].map((b) => b.getBoundingClientRect()); return { bottom: Math.max(...bs.map((r) => r.bottom)), top: Math.min(...bs.map((r) => r.top)), H: innerHeight }; });
     ok(`S5 safe area ${tag}: pause modal buttons clear of both insets`, M.bottom <= M.H - (vp.sab || 0) && M.top >= (vp.sat || 0), JSON.stringify(M));

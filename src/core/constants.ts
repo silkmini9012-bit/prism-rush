@@ -82,3 +82,22 @@ export const REFILL_DEPTH = 3;
 /** gimmick blocks: first level they appear at */
 export const MIRROR_LEVEL = 5;
 export const SHIELD_LEVEL = 7;
+
+// ───── stage 5B: block hp curve ─────
+/** hard cap on any NORMAL/TOUGH block's hp (arcade feel: nothing needs more than 12 hits) */
+export const HP_MAX = 12;
+
+// ───── stage 5B: BOSS CORE ─────
+/** a boss row spawns every time the level crosses a multiple of this (10, 20, 30 …) */
+export const BOSS_EVERY = 10;
+/** left column of the 2×2 CORE (cols 2–3, the centre pair of the top rows) */
+export const BOSS_COL = 2;
+/** core hp = BOSS_HP_BASE + BOSS_HP_STEP × (round − 1), capped at BOSS_HP_MAX */
+export const BOSS_HP_BASE = 8;
+export const BOSS_HP_STEP = 2;
+export const BOSS_HP_MAX = 20;
+/** reward: BOSS_POINTS × level score + BOSS_SHARDS shards (flat, never fever-multiplied) */
+export const BOSS_POINTS = 500;
+export const BOSS_SHARDS = 15;
+/** a bomb blast next to the core deals this much (not an instant kill) */
+export const BOSS_BLAST_DMG = 2;

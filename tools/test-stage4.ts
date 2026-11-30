@@ -134,7 +134,7 @@ function runTurn(g: Game): Map<Ev, number> {
 {
   const v2 = { v: 2, best: 5000, plays: 7, settings: { music: true, sfx: false, haptics: false, theme: 'royal' }, shards: 12 };
   const m = migrate(v2);
-  check('save v3: v2 → v3 keeps fields, haptics false → 0', m.v === 4 && m.best === 5000 && m.settings.haptics === 0 && m.settings.sfx === false && m.settings.theme === 'royal');
+  check('save v3: v2 → v3 keeps fields, haptics false → 0', m.v === 5 && m.best === 5000 && m.settings.haptics === 0 && m.settings.sfx === false && m.settings.theme === 'royal');
   check('save v3: veterans (plays > 0) skip the tutorial', m.tutorialDone === true && migrate({ plays: 0 }).tutorialDone === false);
   check('save v3: haptics true → strong (2), new settings defaulted', migrate({ settings: { haptics: true } }).settings.haptics === 2 &&
     m.settings.preview === true && m.settings.quality === 'auto' && m.settings.reduceShake === false);

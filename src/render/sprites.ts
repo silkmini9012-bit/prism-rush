@@ -1,4 +1,4 @@
-import { BlockType } from '../core/types';
+import { BLOCK_TYPES, BlockType } from '../core/types';
 import { rgba, SPECTRUM, TYPE_RGB } from './palette';
 
 // Everything glowy is baked once here (init / resize). The frame loop only blits these with
@@ -251,7 +251,7 @@ export function bakeBlocks(blockWorld: number, scale: number): BlockSprites {
   };
 
   const normal: Sprite[] = [];
-  for (let t = 0; t <= BlockType.Shield; t++) normal.push(make(t as BlockType, false));
+  for (let t = 0; t < BLOCK_TYPES; t++) normal.push(make(t as BlockType, false));
   const cracked = make(BlockType.Tough, true);
 
   // gold aura rim for blocks a SHIELD protects (drawn additively over the block)
@@ -329,5 +329,107 @@ export function bakeLogoPrism(size: number): Sprite {
   g.moveTo(cx, cy + r * 0.15);
   g.lineTo(...pts[2]!);
   g.stroke();
+  return c;
+}
+
+/** BOSS CORE (2×2 block): hot magenta armoured glass + hexagon emblem, baked at device scale. */
+export function bakeCore(sizeWorld: number, scale: number): Sprite {
+  const body = sizeWorld * scale;
+  const pad = Math.ceil(22 * scale);
+  const c = canvas(body + pad * 2, body + pad * 2);
+  const g = c.getContext('2d')!;
+  const rgb = TYPE_RGB[BlockType.Core];
+  const x = pad, y = pad, rad = 22 * scale, lw = Math.max(2, 4 * scale);
+  g.save();
+  g.shadowColor = rgba(rgb, 1);
+  g.shadowBlur = 22 * scale;
+  roundRect(g, x, y, body, body, rad);
+  g.strokeStyle = rgba(rgb, 1);
+  g.lineWidth = lw * 1.4;
+  g.stroke();
+  g.restore();
+  const fill = g.createRadialGradient(x + body / 2, y + body / 2, body * 0.05, x + body / 2, y + body / 2, body * 0.7);
+  fill.addColorStop(0, rgba(rgb, 0.55));
+  fill.addColorStop(0.6, 'rgba(30,6,40,0.85)');
+  fill.addColorStop(1, rgba(rgb, 0.25));
+  roundRect(g, x, y, body, body, rad);
+  g.fillStyle = fill;
+  g.fill();
+  // armour: inner rim + corner rivets
+  roundRect(g, x + 12 * scale, y + 12 * scale, body - 24 * scale, body - 24 * scale, rad * 0.6);
+  g.strokeStyle = rgba(rgb, 0.65);
+  g.lineWidth = Math.max(1, 2.5 * scale);
+  g.stroke();
+  g.fillStyle = '#ffffff';
+  for (const [px, py] of [[0.1, 0.1], [0.9, 0.1], [0.1, 0.9], [0.9, 0.9]] as const) {
+    g.beginPath();
+    g.arc(x + body * px, y + body * py, 4 * scale, 0, Math.PI * 2);
+    g.fill();
+  }
+  // hexagon emblem
+  const cx = x + body / 2, cy = y + body / 2, hr = body * 0.42;
+  g.save();
+  g.shadowColor = 'rgba(255,255,255,0.9)';
+  g.shadowBlur = 10 * scale;
+  g.beginPath();
+  for (let i = 0; i < 6; i++) {
+    const a = Math.PI / 6 + (i * Math.PI) / 3;
+    const px = cx + Math.cos(a) * hr, py = cy + Math.sin(a) * hr;
+    if (i === 0) g.moveTo(px, py); else g.lineTo(px, py);
+  }
+  g.closePath();
+  g.strokeStyle = 'rgba(255,220,250,0.9)';
+  g.lineWidth = Math.max(1.5, 3 * scale);
+  g.stroke();
+  g.restore();
+  return c;
+}
+
+/** STAR skin head: 4-point sparkle star, white core with a pale-gold glow. */
+export function bakeStarHead(size: number): Sprite {
+  const c = canvas(size, size);
+  const g = c.getContext('2d')!;
+  const r = size / 2;
+  g.save();
+  g.shadowColor = 'rgba(255,240,160,1)';
+  g.shadowBlur = size * 0.12;
+  g.fillStyle = '#ffffff';
+  g.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const a = -Math.PI / 2 + (i * Math.PI) / 4;
+    const rr = i % 2 === 0 ? r * 0.92 : r * 0.26;
+    const px = r + Math.cos(a) * rr, py = r + Math.sin(a) * rr;
+    if (i === 0) g.moveTo(px, py); else g.lineTo(px, py);
+  }
+  g.closePath();
+  g.fill();
+  g.restore();
+  return c;
+}
+
+/** SHARD skin head: a prism triangle with a spectral edge (points along the flight path). */
+export function bakeShardHead(size: number): Sprite {
+  const c = canvas(size, size);
+  const g = c.getContext('2d')!;
+  const r = size * 0.42, cx = size / 2, cy = size / 2 + size * 0.04;
+  const grad = g.createLinearGradient(0, 0, size, size);
+  SPECTRUM.forEach((col, i) => grad.addColorStop(i / (SPECTRUM.length - 1), col));
+  g.save();
+  g.shadowColor = 'rgba(200,180,255,1)';
+  g.shadowBlur = size * 0.1;
+  g.beginPath();
+  for (let i = 0; i < 3; i++) {
+    const a = -Math.PI / 2 + (i * Math.PI * 2) / 3;
+    const px = cx + Math.cos(a) * r, py = cy + Math.sin(a) * r;
+    if (i === 0) g.moveTo(px, py); else g.lineTo(px, py);
+  }
+  g.closePath();
+  g.fillStyle = 'rgba(255,255,255,0.92)';
+  g.fill();
+  g.strokeStyle = grad;
+  g.lineWidth = size * 0.08;
+  g.lineJoin = 'round';
+  g.stroke();
+  g.restore();
   return c;
 }

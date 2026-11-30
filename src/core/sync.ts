@@ -33,8 +33,9 @@ export function mergeProgress(server: SaveV2, local: SaveV2): SaveV2 {
   out.records = {
     maxCombo: max(s.records.maxCombo, l.records.maxCombo), maxLevel: max(s.records.maxLevel, l.records.maxLevel),
     prisms: max(s.records.prisms, l.records.prisms), bombs: max(s.records.bombs, l.records.bombs),
-    perfects: max(s.records.perfects, l.records.perfects),
+    perfects: max(s.records.perfects, l.records.perfects), splits: max(s.records.splits, l.records.splits),
   };
+  out.skins = migrate({ skins: [...s.skins, ...l.skins] }).skins; // purchases: union
   out.achievements = [...new Set([...s.achievements, ...l.achievements])];
   out.tips = TIP_IDS.filter((id) => s.tips.includes(id) || l.tips.includes(id));
   // missions: same day → per-mission max / OR; different day → the newer day wins

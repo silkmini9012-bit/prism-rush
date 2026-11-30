@@ -46,8 +46,13 @@ import {
   DENSITY_FLOOR,
   REFILL_DEPTH,
   REFILL_ROWS,
+  BOSS_BLAST_DMG,
+  BOSS_COL,
+  BOSS_EVERY,
+  BOSS_POINTS,
+  BOSS_SHARDS,
 } from './constants';
-import { generateFill, generateRow, levelParams } from './generator';
+import { generateBossRow, generateFill, generateRow, levelParams } from './generator';
 import { CellLog } from './daily';
 import { GameOptions, NEUTRAL_OPTIONS, damageBonus } from './meta';
 import { Ball, Block, BlockType, Ev, GameEvent, Phase } from './types';
@@ -118,6 +123,19 @@ export class Game {
   mirrorsBroken = 0;
   shieldsBroken = 0;
 
+  // ───── BOSS CORE (stage 5B) ─────
+  /** a 2×2 CORE is on the board */
+  bossActive = false;
+  /** the next spawned row is a boss row (already in nextRow → the preview shows it) */
+  bossPending = false;
+  bossHp = 0;
+  bossMaxHp = 0;
+  /** top row of the core (it spans bossRow, bossRow + 1 × BOSS_COL, BOSS_COL + 1) */
+  bossRow = 0;
+  bossesDowned = 0;
+  /** shards earned from cores this run (booked by Progress.finishRun) */
+  bossShards = 0;
+
   private toFire = 0;
   private fireTimer = 0;
   private fireInterval = FIRE_INTERVAL;
@@ -138,6 +156,8 @@ export class Game {
 
   // run stats (missions / share card)
   prismsDestroyed = 0;
+  /** prism splits this run (STAR skin goal) */
+  prismSplits = 0;
   perfects = 0;
   bombsDestroyed = 0;
   maxOwnedBalls = 1;
@@ -176,6 +196,7 @@ export class Game {
     this.revivesLeft = this.opts.revives;
     this.revived = 0;
     this.prismsDestroyed = 0;
+    this.prismSplits = 0;
     this.perfects = 0;
     this.hasNext = false;
     this.bombsDestroyed = 0;
@@ -202,6 +223,13 @@ export class Game {
     this.refillPending = false;
     this.mirrorsBroken = 0;
     this.shieldsBroken = 0;
+    this.bossActive = false;
+    this.bossPending = false;
+    this.bossHp = 0;
+    this.bossMaxHp = 0;
+    this.bossRow = 0;
+    this.bossesDowned = 0;
+    this.bossShards = 0;
     this.pressure = levelParams(1).pressure;
     for (let i = 0; i < START_ROWS; i++) this.descend(false);
     this.descendT = 0;
@@ -251,7 +279,14 @@ export class Game {
     return false;
   }
 
-  /** current score multiplier (fever ×2, ×3 from combo 9) */
+  /** any of the four CORE cells has a SHIELD neighbour → the whole core is protected */
+  coreProtected(): boolean {
+    if (!this.bossActive) return false;
+    for (let dr = 0; dr < 2; dr++) for (let dc = 0; dc < 2; dc++) if (this.isProtected(this.bossRow + dr, BOSS_COL + dc)) return true;
+    return false;
+  }
+
+  /** current score multiplier (fever ×2, ×3 from combo 9) — held for the whole fever, combo or not */
   get scoreMult(): number {
     return this.fever ? (this.combo >= FEVER_HI_COMBO ? FEVER_MULT_HI : FEVER_MULT) : 1;
   }
@@ -285,7 +320,7 @@ export class Game {
     this.destroyedThisTurn = 0;
     this.combo = 0;
     this.comboTimer = 0;
-    if (this.fever) this.endFever(0);
+    // v1.4.0: the fever clock is independent of the combo — a new volley never ends it
     this.turnTime = 0;
     this.fastForward = false;
     this.turn++;
@@ -299,6 +334,13 @@ export class Game {
     if (this.phase !== Phase.Over) this.elapsed += dt;
     for (const b of this.grid) if (b.flash > 0) b.flash -= dt;
     if (this.descendT > 0) this.descendT = Math.max(0, this.descendT - dt / DESCEND_TIME);
+    // fever clock: sim time, once per step (fast-forward doesn't speed it up), aiming included.
+    // The 6 s base is guaranteed whatever the combo does; only extensions need the combo.
+    if (this.fever && this.phase !== Phase.Over) {
+      this.feverAge += dt;
+      this.feverLeft -= dt;
+      if (this.feverLeft <= 1e-9 || this.feverAge >= FEVER_MAX - 1e-9) this.endFever(1);
+    }
     if (this.phase !== Phase.Flying) return;
 
     this.turnTime += dt;
@@ -329,16 +371,7 @@ export class Game {
     // combo window
     if (this.comboTimer > 0) {
       this.comboTimer -= dt;
-      if (this.comboTimer <= 0) {
-        this.combo = 0;
-        if (this.fever) this.endFever(0); // combo broke → overdrive ends at once
-      }
-    }
-    // fever clock
-    if (this.fever) {
-      this.feverAge += dt;
-      this.feverLeft -= dt;
-      if (this.feverLeft <= 1e-9 || this.feverAge >= FEVER_MAX - 1e-9) this.endFever(1);
+      if (this.comboTimer <= 0) this.combo = 0; // combo broke: fever (if any) keeps running
     }
     // bomb chain
     if (this.fuses > 0) {
@@ -493,6 +526,7 @@ export class Game {
       if (this.activeBallCount() < MAX_ACTIVE_BALLS) {
         const nb = this.spawnBall(ball.x, ball.y, vx * SPLIT_COS + vy * SPLIT_SIN, -vx * SPLIT_SIN + vy * SPLIT_COS, true);
         if (nb) this.keepAngle(nb);
+        this.prismSplits++;
         this.emit(Ev.PrismSplit, ball.x, ball.y, 0);
       }
     }
@@ -521,6 +555,7 @@ export class Game {
   private damage(row: number, col: number, amount: number, hx: number, hy: number): void {
     const blk = this.cell(row, col);
     if (!blk.alive || blk.type === BlockType.Mirror) return; // mirrors only fall to a blast
+    if (blk.type === BlockType.Core) { this.damageCore(amount, hx, hy); return; }
     blk.flash = 0.09;
     if (this.isProtected(row, col)) {
       // SHIELD aura: damage is stored (hp can reach 0) but the block cannot break yet
@@ -534,6 +569,77 @@ export class Game {
       return;
     }
     this.destroy(row, col);
+  }
+
+  /** BOSS CORE: shared hp across its 4 cells; a shield next to any cell protects all of it */
+  private damageCore(amount: number, hx: number, hy: number): void {
+    if (!this.bossActive) return;
+    const prot = this.coreProtected();
+    this.bossHp = Math.max(prot ? 0 : -1, this.bossHp - amount);
+    this.syncCore(0.09);
+    if (prot) { this.emit(Ev.Shielded, hx, hy, Math.max(0, this.bossHp), BlockType.Core); return; }
+    if (this.bossHp > 0) { this.emit(Ev.BossHit, hx, hy, this.bossHp, BlockType.Core); return; }
+    this.destroyCore();
+  }
+
+  private syncCore(flash: number): void {
+    for (let dr = 0; dr < 2; dr++) {
+      for (let dc = 0; dc < 2; dc++) {
+        const b = this.cell(this.bossRow + dr, BOSS_COL + dc);
+        b.hp = Math.max(0, this.bossHp);
+        if (flash > 0) b.flash = flash;
+      }
+    }
+  }
+
+  /** core broken: bonus + shards, prism wave (1 damage to the 12 cells around it), row clears */
+  private destroyCore(): void {
+    const r0 = this.bossRow;
+    for (let dr = 0; dr < 2; dr++) {
+      for (let dc = 0; dc < 2; dc++) {
+        const b = this.cell(r0 + dr, BOSS_COL + dc);
+        b.alive = false; b.hp = 0;
+        if (b.fuse >= 0) { b.fuse = -1; this.fuses--; }
+        this.rowLog[(b.rowId % LOG_ROWS) * COLS + BOSS_COL + dc] = CellLog.BrokenSpecial;
+      }
+    }
+    this.bossActive = false;
+    this.bossHp = 0;
+    this.bossesDowned++;
+    this.bossShards += BOSS_SHARDS;
+    this.destroyed++;
+    this.destroyedThisTurn++;
+    this.bumpCombo();
+    const bonus = BOSS_POINTS * this.level;
+    this.score += bonus;
+    const cx = (BOSS_COL + 1) * CELL, cy = BOARD_Y + (r0 + 1) * CELL;
+    this.emit(Ev.BossDown, cx, cy, bonus, BlockType.Core);
+    // the core's own rows first (so the wave can't count a row twice), then the wave
+    this.checkRowClear(r0, cy - CELL / 2);
+    this.checkRowClear(r0 + 1, cy + CELL / 2);
+    for (let r = r0 - 1; r <= r0 + 2; r++) {
+      if (r < 0 || r >= GRID_ROWS) continue;
+      for (let c = BOSS_COL - 1; c <= BOSS_COL + 2; c++) {
+        if (c < 0 || c >= COLS) continue;
+        const n = this.cell(r, c);
+        if (n.alive && n.type !== BlockType.Mirror) this.damage(r, c, 1, c * CELL + CELL / 2, BOARD_Y + r * CELL + CELL / 2);
+      }
+    }
+  }
+
+  /** a combo step (one destroyed block / core); starts or extends PRISM OVERDRIVE */
+  private bumpCombo(): void {
+    if (this.comboTimer > 0) this.combo = Math.min(COMBO_MAX, this.combo + 1);
+    else this.combo = 1;
+    this.comboTimer = COMBO_WINDOW + this.opts.comboWindowBonus;
+    if (this.combo > this.maxCombo) this.maxCombo = this.combo;
+    if (this.fever) {
+      // the combo keeps running → extend, never past FEVER_MAX from the start
+      if (this.combo >= 2) {
+        const next = Math.min(this.feverLeft + FEVER_EXTEND, FEVER_MAX - this.feverAge);
+        if (next > this.feverLeft) { this.feverLeft = next; this.feverSpan = Math.max(this.feverSpan, next); }
+      }
+    } else if (this.combo === FEVER_COMBO) this.startFever(); // once per combo chain
   }
 
   private startFever(): void {
@@ -572,15 +678,7 @@ export class Game {
     const cx = col * CELL + CELL / 2;
     const cy = BOARD_Y + row * CELL + CELL / 2;
 
-    if (this.comboTimer > 0) this.combo = Math.min(COMBO_MAX, this.combo + 1);
-    else this.combo = 1;
-    this.comboTimer = COMBO_WINDOW + this.opts.comboWindowBonus;
-    if (this.combo > this.maxCombo) this.maxCombo = this.combo;
-    if (this.fever) {
-      // the combo keeps running → extend, never past FEVER_MAX from the start
-      const next = Math.min(this.feverLeft + FEVER_EXTEND, FEVER_MAX - this.feverAge);
-      if (next > this.feverLeft) { this.feverLeft = next; this.feverSpan = Math.max(this.feverSpan, next); }
-    } else if (this.combo >= FEVER_COMBO) this.startFever();
+    this.bumpCombo();
     const base = blk.maxHp * POINTS_PER_HP * this.combo;
     const pts = base * this.scoreMult;
     if (pts > base) this.feverPoints += pts - base;
@@ -607,7 +705,11 @@ export class Game {
       }
     }
 
-    // row cleared? (mirrors don't hold a row open)
+    this.checkRowClear(row, cy);
+  }
+
+  /** row cleared? (mirrors don't hold a row open) → bonus, level up, boss queue, board clear */
+  private checkRowClear(row: number, cy: number): void {
     let any = false;
     for (let c = 0; c < COLS; c++) { const b = this.cell(row, c); if (b.alive && b.type !== BlockType.Mirror) { any = true; break; } }
     if (!any) {
@@ -618,8 +720,10 @@ export class Game {
       this.emit(Ev.RowClear, WORLD_W / 2, cy, bonus);
       const lvl = 1 + Math.floor(this.rowsCleared / ROWS_PER_LEVEL);
       if (lvl > this.level) {
+        const prev = this.level;
         this.level = lvl;
         this.emit(Ev.LevelUp, WORLD_W / 2, cy, lvl);
+        if (Math.floor(lvl / BOSS_EVERY) > Math.floor(prev / BOSS_EVERY)) this.queueBoss();
       }
       if (this.lowestRow() < 0) {
         this.score += BOARD_CLEAR_BONUS;
@@ -638,6 +742,8 @@ export class Game {
         if (!n.alive || n.fuse >= 0) continue;
         if (n.type === BlockType.Mirror) {
           this.destroy(r, c); // the only way a mirror breaks
+        } else if (n.type === BlockType.Core) {
+          this.damage(r, c, BOSS_BLAST_DMG, c * CELL + CELL / 2, BOARD_Y + r * CELL + CELL / 2);
         } else if (n.type === BlockType.Bomb && !this.isProtected(r, c)) {
           // (a shield-protected bomb only stores the hit below — it never chains)
           n.fuse = BOMB_CHAIN_DELAY;
@@ -667,7 +773,6 @@ export class Game {
     }
     this.combo = 0;
     this.comboTimer = 0;
-    if (this.fever) this.endFever(0);
     this.fastForward = false;
     // density floor: a sparse board gets its empty top cells topped up on the next spawn
     if (this.occupancy() < this.densityFloor) this.refillPending = true;
@@ -679,11 +784,13 @@ export class Game {
       if (this.pressure <= 0) drop = true;
     }
     if (this.lowestRow() < 0) drop = true;
+    if (this.bossActive) drop = true; // a live CORE pulls the board down every turn
     this.emit(Ev.TurnEnd, LAUNCH_X, LAUNCH_Y, drop ? 1 : 0);
     if (drop) {
       this.pressure = levelParams(this.level).pressure;
       this.descend(true);
       if (this.lowestRow() >= SAFE_ROWS) {
+        if (this.fever) this.endFever(0);
         this.phase = Phase.Over;
         this.emit(Ev.GameOver, WORLD_W / 2, (TOP_Y + FLOOR_Y) / 2, this.score);
       }
@@ -699,6 +806,7 @@ export class Game {
         dst.flash = 0; dst.rowId = src.rowId; dst.fuse = -1;
       }
     }
+    if (this.bossActive) this.bossRow++;
     const id = this.rowsSpawned++;
     if (!this.hasNext) generateRow(this.seed, id, this.level, this.nextRow, this.nextHp, this.opts.specialBonus);
     this.rowBuf.set(this.nextRow);
@@ -718,6 +826,7 @@ export class Game {
       b.type = t as BlockType;
       b.hp = b.maxHp = this.hpBuf[c]!;
     }
+    if (this.rowBuf[BOSS_COL] === BlockType.Core) this.placeCore(this.hpBuf[BOSS_COL]!, id);
     // a mirror that reaches the danger row shatters harmlessly (it is not part of the stack)
     for (let c = 0; c < COLS; c++) {
       const b = this.cell(SAFE_ROWS, c);
@@ -734,6 +843,28 @@ export class Game {
       this.descendT = 1;
       this.emit(Ev.Descend, WORLD_W / 2, BOARD_Y, 0);
     }
+  }
+
+  /** Boss row queued at the level-up: it replaces the previewed next row. */
+  private queueBoss(): void {
+    if (this.bossActive || this.bossPending) return;
+    generateBossRow(this.seed, this.rowsSpawned, this.level, this.nextRow, this.nextHp);
+    this.hasNext = true;
+    this.bossPending = true;
+  }
+
+  /** the boss row just spawned on row 0: the core's bottom half takes row 1 (cols BOSS_COL..+1) */
+  private placeCore(hp: number, id: number): void {
+    this.bossPending = false;
+    this.bossActive = true;
+    this.bossRow = 0;
+    this.bossMaxHp = hp;
+    this.bossHp = hp;
+    for (let dc = 0; dc < 2; dc++) {
+      const b = this.cell(1, BOSS_COL + dc);
+      b.alive = true; b.type = BlockType.Core; b.hp = b.maxHp = hp; b.flash = 0; b.fuse = -1; b.rowId = id;
+    }
+    this.emit(Ev.BossSpawn, (BOSS_COL + 1) * CELL, BOARD_Y + CELL, hp, BlockType.Core);
   }
 
   /** Density floor: fill empty cells of rows 1..REFILL_DEPTH-1 from REFILL_ROWS seeded filler rows. */
@@ -772,6 +903,11 @@ export class Game {
         const b = this.cell(r, c);
         if (b.alive) { b.alive = false; b.hp = 0; b.fuse = -1; }
       }
+    }
+    if (this.bossActive && this.bossRow + 1 >= SAFE_ROWS - 3) {
+      // the wipe took (part of) the core: it is gone, no reward
+      for (let dr = 0; dr < 2; dr++) for (let dc = 0; dc < 2; dc++) { const b = this.cell(this.bossRow + dr, BOSS_COL + dc); b.alive = false; b.hp = 0; }
+      this.bossActive = false;
     }
     this.phase = Phase.Aim;
     this.pressure = levelParams(this.level).pressure;

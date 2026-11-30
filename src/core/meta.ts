@@ -100,7 +100,7 @@ export function damageBonus(tiers: number, gameLevel: number): number {
  * v1.1.0 used floor(score/40)+rows·3+lv·5 → bot earned ~800–2300/run and maxed the Lab in ~6 runs,
  * because score grows super-linearly with level (hp tiers × combo). √ compresses that growth.
  */
-export const SHARD_SCORE_K = 0.13;
+export const SHARD_SCORE_K = 0.115;
 export const SHARD_ROW = 0.3;
 export const SHARD_LEVEL = 1;
 
@@ -148,4 +148,63 @@ export function isThemeUnlocked(id: ThemeId, s: UnlockStats): boolean {
   const r = THEME_RULES.find((t) => t.id === id);
   if (!r) return false;
   return r.need === null || s[r.need.kind] >= r.need.value;
+}
+
+// ───────────── ball skins (stage 5B; unlock rules only — looks live in src/render/skins.ts) ─────────────
+
+export type SkinId = 'orb' | 'comet' | 'star' | 'shard' | 'orbit' | 'gold';
+
+export interface SkinStats {
+  totalDestroyed: number;
+  /** lifetime prism splits */
+  prismSplits: number;
+  labPurchases: number;
+  /** daily challenge attempts (records count) */
+  dailyPlays: number;
+}
+
+export interface SkinRule {
+  id: SkinId;
+  /** null = free; `price` = bought with shards (confirm modal) */
+  need: null | { kind: keyof SkinStats; value: number };
+  price?: number;
+}
+
+export const SKIN_GOLD_PRICE = 400;
+
+export const SKIN_RULES: readonly SkinRule[] = [
+  { id: 'orb', need: null },
+  { id: 'comet', need: { kind: 'totalDestroyed', value: 300 } },
+  { id: 'star', need: { kind: 'prismSplits', value: 100 } },
+  { id: 'shard', need: { kind: 'labPurchases', value: 6 } },
+  { id: 'orbit', need: { kind: 'dailyPlays', value: 10 } },
+  { id: 'gold', need: null, price: SKIN_GOLD_PRICE },
+];
+
+export const SKIN_IDS: readonly SkinId[] = SKIN_RULES.map((r) => r.id);
+
+export function skinRule(id: SkinId): SkinRule {
+  return SKIN_RULES.find((r) => r.id === id) ?? SKIN_RULES[0]!;
+}
+
+/** unlocked = free, goal reached, or (shop skins) bought */
+export function isSkinUnlocked(id: SkinId, s: SkinStats, owned: readonly SkinId[]): boolean {
+  const r = SKIN_RULES.find((x) => x.id === id);
+  if (!r) return false;
+  if (r.price !== undefined) return owned.includes(id);
+  return r.need === null || s[r.need.kind] >= r.need.value;
+}
+
+/** progress towards a goal skin (value clamped to the goal; shop/free skins → 0 / 0) */
+export function skinProgress(id: SkinId, s: SkinStats): { value: number; goal: number } {
+  const r = skinRule(id);
+  if (!r.need) return { value: 0, goal: 0 };
+  return { value: Math.min(r.need.value, s[r.need.kind]), goal: r.need.value };
+}
+
+/** Pure purchase of a shop skin. null if not a shop skin, already owned or not affordable. */
+export function buySkin(id: SkinId, shards: number, owned: readonly SkinId[]): { shards: number; owned: SkinId[] } | null {
+  const r = SKIN_RULES.find((x) => x.id === id);
+  if (!r || r.price === undefined || owned.includes(id) || shards < r.price) return null;
+  return { shards: shards - r.price, owned: [...owned, id] };
 }

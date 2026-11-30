@@ -8,7 +8,7 @@ Everything below is generated from code and committed. Regenerate with `npm run 
 | --- | --- |
 | Package name | `com.silkmini.prismrush` |
 | App name | PRISM RUSH |
-| Version | `versionName` = `package.json` version (1.3.0), `versionCode` = CI run number (monotonic) |
+| Version | `versionName` = `package.json` version (1.4.0), `versionCode` = CI run number (monotonic) |
 | minSdk / targetSdk / compileSdk | 23 / **35** / 35 (`android/variables.gradle`) |
 | Orientation | portrait only (`screenOrientation="portrait"`), immersive full screen |
 | Category | Games → **Arcade** |
@@ -25,9 +25,9 @@ Everything below is generated from code and committed. Regenerate with `npm run 
 | Legacy splash | port/land, light/night, all densities | `drawable*/splash.png` |
 | Feature graphic | 1024×500 PNG | `store/feature-1024x500.png` |
 | Promo graphic | 180×120 PNG | `store/promo-180x120.png` |
-| Phone screenshots ×8 | 1080×1920 PNG (9:16), Korean headline band | `docs/screenshots/01-one-finger.png` … `08-start.png` |
+| Phone screenshots ×10 | 1080×1920 PNG (9:16), Korean headline band | `docs/screenshots/01-one-finger.png` … `10-boss.png` |
 
-Screenshot captions (top copy): 01 한 손가락 · 02 프리즘 분열 · 03 콤보 · 04 데일리 · 05 랩 성장 · 06 리더보드 · 07 업적 · 08 지금 시작.
+Screenshot captions (top copy): 01 한 손가락 · 02 프리즘 분열 · 03 콤보 · 04 데일리 · 05 랩 성장 · 06 리더보드 · 07 업적 · 08 지금 시작 · 09 프리즘 오버드라이브 · 10 보스 코어.
 The leaderboard shot uses sample player names seeded into the on-device board.
 
 ## Release artefacts (CI → Releases → `latest`)
@@ -63,6 +63,6 @@ Signing: CI uses repository secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE
 ## Pre-upload checklist
 1. Set the four `ANDROID_*` signing secrets and re-run *Android APK*. Confirm `apksigner verify` shows your certificate.
 2. (Optional) Set `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` (see `docs/ACCOUNTS.md`) so the store build has cloud leaderboards.
-3. Play Console → Create app → upload `PrismRush-1.3.0-release.aab` to an *Internal testing* track.
+3. Play Console → Create app → upload `PrismRush-1.4.0-release.aab` to an *Internal testing* track.
 4. Store listing: copy from `docs/STORE_COPY.md`; graphics from `store/` and `docs/screenshots/`.
 5. Fill Data safety, Content rating, Target audience, Ads ("No"), and App access ("All functionality available without special access").

@@ -1,7 +1,7 @@
 import './style.css';
 import { Game } from './core/game';
 import { assistAim } from './core/aim';
-import { FLOOR_Y, LAUNCH_X, LAUNCH_Y, PHYS_DT, WORLD_W, COMBO_MAX, WORLD_H } from './core/constants';
+import { BOSS_SHARDS, FLOOR_Y, LAUNCH_X, LAUNCH_Y, PHYS_DT, WORLD_W, COMBO_MAX, WORLD_H } from './core/constants';
 import { formatCountdown } from './core/daily';
 import type { UpgradeId } from './core/meta';
 import { BlockType, Ev } from './core/types';
@@ -55,6 +55,7 @@ audio.setMusic(data.settings.music);
 audio.setSfx(data.settings.sfx);
 setHaptics(data.settings.haptics);
 renderer.setTheme(themeById(data.settings.theme));
+renderer.setSkin(data.settings.ballSkin);
 const quality = new QualityGovernor();
 function applyVisualSettings(): void {
   quality.setMode(data.settings.quality);
@@ -64,9 +65,11 @@ function applyVisualSettings(): void {
 }
 applyVisualSettings();
 
-/** destroy pitch per block colour (semitones): normal 0, tough −3, bomb −7, split +5, prism +9, mirror +12, shield −5 */
-const DESTROY_SEMIS = [0, -3, -7, 5, 9, 12, -5];
+/** destroy pitch per block colour (semitones): normal 0, tough −3, bomb −7, split +5, prism +9, mirror +12, shield −5, core −12 */
+const DESTROY_SEMIS = [0, -3, -7, 5, 9, 12, -5, -12];
 const PERFECT_SLOWMO = 0.06;
+/** BOSS CORE break: 120 ms slow-mo */
+const BOSS_SLOWMO = 0.12;
 
 // ───── FTUE tutorial state ─────
 let tutStep = 0; // 0 = off, 1 aim, 2 release, 3 hit the prism
@@ -93,7 +96,10 @@ let countdownT = 0;
 let pendingBest = false;
 const aim: AimState = { active: false, dx: 0, dy: -1, hover: false };
 const tmp = { x: 0, y: 0 };
-const hud: HudInfo = { dropLabels: [0, 1, 2, 3].map((n) => n <= 1 ? t('dropNext') : t('dropIn', { n })), best: data.best, levelLabel: t('level'), bestLabel: t('best'), hint: '', feverLabel: t('fever') };
+const hud: HudInfo = {
+  dropLabels: [0, 1, 2, 3].map((n) => n <= 1 ? t('dropNext') : t('dropIn', { n })), best: data.best, levelLabel: t('level'), bestLabel: t('best'), hint: '',
+  feverLabel: t('fever'), feverChip: [`${t('feverBanner')} ×2`, `${t('feverBanner')} ×3`], coreLabel: t('coreLabel'),
+};
 
 let account: Account | null = null;
 let accountUi: AccountScreens | null = null;
@@ -115,6 +121,23 @@ const screens: Screens = new Screens(uiRoot, {
   onOpenLab: (): void => screens.openLab(() => ({ shards: data.shards, levels: data.upgrades })),
   onOpenAccount: (): void => accountUi?.open(),
   onOpenLeaderboard: (): void => accountUi?.openLeaderboard('daily'),
+  skinView: () => ({ current: data.settings.ballSkin, unlocked: progress.unlockedSkins(), stats: progress.skinStats(), shards: data.shards }),
+  onSelectSkin: (id) => {
+    if (!progress.selectSkin(id)) return;
+    renderer.setSkin(id);
+    account?.schedulePush();
+  },
+  onBuySkin: (id, ev) => {
+    if (!progress.buySkin(id)) return;
+    renderer.setSkin(id);
+    audio.levelUp();
+    buzz('success');
+    renderer.burstAtClient(ev.clientX, ev.clientY, BlockType.Shield);
+    screens.toast(t('skinBought'), 2200);
+    screens.renderCosmetics();
+    if (state === 'title') screens.renderTitle(titleView());
+    account?.schedulePush();
+  },
 }, () => data.settings, () => ({
   current: data.settings.theme,
   unlocked: progress.unlockedThemes(),
@@ -228,6 +251,7 @@ function checkMissionsLive(): void {
 function goTitle(): void {
   if (state !== 'title' && state !== 'boot') screens.fadeVeil();
   state = 'title';
+  screens.setFever(false);
   if (tutStep) { tutStep = 0; screens.hideTutorial(); renderer.ring2.active = false; }
   audio.stopMusic();
   renderer.particles.clear();
@@ -262,6 +286,7 @@ function startRun(m: RunMode): void {
   renderer.displayScore = 0;
   renderer.setFever(false);
   renderer.feverA = 0;
+  screens.setFever(false);
   acc = 0;
   hitstop = 0;
   slowmo = 0;
@@ -395,6 +420,7 @@ function startDying(): void {
   aim.active = false;
   aim.hover = false;
   renderer.setFever(false);
+  screens.setFever(false);
   audio.gameOver();
   audio.filterDown(); // music sweeps down under the shatter, then stops
   buzz('success', true); // game over always lands, even right after a destroy buzz
@@ -430,6 +456,7 @@ function finishRun(): void {
     stats: t('stats', { level: game.level, combo: game.maxCombo, blocks: game.destroyed }),
   }, () => audio.hit(12));
   for (const id of r.newThemes) screens.toast(t('unlocked', { name: t(`t_${id}` as StrKey) }), 2600);
+  for (const id of r.newSkins) screens.toast(t('skinUnlocked', { name: t(`s_${id}` as StrKey) }), 2600);
   for (const id of r.newAchievements) screens.toast(t('achUnlocked', { name: t(`a_${id}` as StrKey) }), 2600);
   // first game over ever: focus "Play again" after 0.6 s → one tap restarts
   if (data.plays === 1 && mode === 'normal') screens.focusRetry(600);
@@ -466,6 +493,7 @@ function applySettings(s: Settings): void {
   if (hapticsChanged) previewHaptics(s.haptics);
   else setHaptics(s.haptics);
   if (themeChanged) renderer.setTheme(themeById(s.theme));
+  if (s.ballSkin !== renderer.skin.id) renderer.setSkin(s.ballSkin);
   applyVisualSettings();
   progress.persist();
 }
@@ -613,7 +641,7 @@ landscape.addEventListener('change', (e) => { if (e.matches) setPaused(true); })
 
 // ───────────────────────────── one-time tips ─────────────────────────────
 
-const TIP_KEY: Record<TipId, StrKey> = { fever: 'tipFever', mirror: 'tipMirror', shield: 'tipShield' };
+const TIP_KEY: Record<TipId, StrKey> = { fever: 'tipFever', mirror: 'tipMirror', shield: 'tipShield', boss: 'tipBoss' };
 function showTip(id: TipId): void {
   if (!takeTip(data, id)) return;
   progress.persist();
@@ -621,7 +649,7 @@ function showTip(id: TipId): void {
 }
 /** first MIRROR / SHIELD on the board → its tip (cheap scan, only on descend / run start) */
 function scanGimmickTips(): void {
-  if (data.tips.length === 3) return;
+  if (data.tips.includes('mirror') && data.tips.includes('shield')) return;
   for (const b of game.grid) {
     if (!b.alive) continue;
     if (b.type === BlockType.Mirror) showTip('mirror');
@@ -648,11 +676,40 @@ function handleEvents(): void {
         audio.hitMaterial(e.kind, comboSemis(game.combo, game.fever));
         renderer.sparks(e.x, e.y, e.kind, 3);
         renderer.addTrauma(0.04);
+        // SHIELD hit: gold ripple (two rings) — it cracks before it breaks
+        if (e.kind === BlockType.Shield) renderer.ripple(e.x, e.y, TYPE_CSS[BlockType.Shield]);
         break;
       case Ev.Shielded:
-        // protected block: damage is stored, gold sparks say "not yet"
+        // protected block: damage is stored, gold sparks + a small ring say "not yet"
         audio.hitMaterial(BlockType.Shield, comboSemis(game.combo, game.fever));
         renderer.sparks(e.x, e.y, BlockType.Shield, 3);
+        renderer.ring(e.x, e.y, 60, TYPE_CSS[BlockType.Shield], 0.25);
+        break;
+      case Ev.BossSpawn:
+        renderer.popup(WORLD_W / 2, 520, t('bossIn'), TYPE_CSS[BlockType.Core], 62, 1.0, true, POPUP_BANNER);
+        renderer.addTrauma(0.4);
+        renderer.punch();
+        audio.bossSpawn();
+        buzz('heavy');
+        showTip('boss');
+        break;
+      case Ev.BossHit:
+        audio.hitMaterial(BlockType.Tough, comboSemis(game.combo, game.fever) - 12);
+        renderer.sparks(e.x, e.y, BlockType.Core, 4);
+        renderer.addTrauma(0.08);
+        break;
+      case Ev.BossDown:
+        // CORE BREAK: 120 ms slow-mo, white flash, prism wave across the board, stinger
+        slowmo = Math.max(slowmo, BOSS_SLOWMO);
+        renderer.flash(1);
+        renderer.addTrauma(0.7);
+        renderer.punch();
+        renderer.prismWave(e.x, e.y);
+        renderer.burst(e.x, e.y, BlockType.Core, 1.8);
+        renderer.popup(WORLD_W / 2, 470, `${t('bossDown')} +${e.v}`, '#ffffff', 56, 1.2, true, POPUP_BANNER);
+        renderer.popup(e.x, e.y + 70, `+${BOSS_SHARDS} ◆`, LIVE.accent, 36, 1.2);
+        audio.bossDown();
+        buzz('success', true);
         break;
       case Ev.ShieldBreak:
         audio.shieldBreak();
@@ -661,7 +718,7 @@ function handleEvents(): void {
         buzz('medium');
         break;
       case Ev.MirrorBounce:
-        audio.glint();
+        audio.mirrorTick(); // own metallic material voice
         renderer.mirrorGlint(e.x, e.y);
         break;
       case Ev.MirrorShatter:
@@ -671,7 +728,8 @@ function handleEvents(): void {
       case Ev.FeverStart:
         // PRISM OVERDRIVE: banner 0.6 s + stinger + one heavy buzz; first ever → one-line tip
         renderer.setFever(true);
-        renderer.popup(WORLD_W / 2, 520, FEVER_TXT, '#ffffff', 58, 0.6, true, POPUP_BANNER);
+        screens.setFever(true);
+        renderer.popup(WORLD_W / 2, 520, FEVER_TXT, '#ffffff', 60, 0.8, true, POPUP_BANNER);
         renderer.punch();
         audio.fever();
         buzz('heavy');
@@ -679,6 +737,7 @@ function handleEvents(): void {
         break;
       case Ev.FeverEnd:
         renderer.setFever(false); // 0.3 s fade-out
+        screens.setFever(false);
         audio.feverEnd();
         break;
       case Ev.Destroy: {
@@ -817,6 +876,7 @@ if (debug) {
     backNative: () => handleBack(true),
     get exitCalls() { return exitCalls; },
     notice: (m: string) => screens.notice(m, 4000),
+    tip: (m: string) => screens.tip(m, 4000),
     autoPause: () => appHidden(),
     set freeze(v: boolean) { frozen = v; },
   };
@@ -864,6 +924,7 @@ function frame(now: number): void {
         }
       }
       renderer.update(rawDt * scale);
+      renderer.tickSkin(game.balls, rawDt * scale);
     }
     if (state === 'dying') {
       dyingT += rawDt;
@@ -874,6 +935,7 @@ function frame(now: number): void {
   }
 
   renderer.tickScore(game.score, rawDt);
+  if (screens.cosmeticsOpen) renderer.drawSkinPreview(screens.skinCanvas, rawDt);
   syncBackGuard();
   const rmode: Mode = state === 'title' || state === 'boot' ? 'title' : state === 'play' || state === 'paused' || state === 'revive' ? 'play' : 'over';
   const alpha = state === 'play' ? acc / PHYS_DT : 1;
