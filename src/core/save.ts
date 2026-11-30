@@ -2,11 +2,30 @@
 import { newStreak, StreakState } from './daily';
 import { emptyLevels, ThemeId, THEME_RULES, UpgradeLevels, UPGRADES } from './meta';
 
+export type Quality = 'auto' | 'high' | 'medium' | 'low';
+/** 0 = off, 1 = light, 2 = strong */
+export type HapticLevel = 0 | 1 | 2;
+
 export interface Settings {
   music: boolean;
   sfx: boolean;
-  haptics: boolean;
+  haptics: HapticLevel;
   theme: ThemeId;
+  /** v3: next-row preview strip */
+  preview: boolean;
+  /** v3: render quality (auto steps down when fps < 45 for 3 s) */
+  quality: Quality;
+  /** v3: accessibility — reduced screen shake / zoom punch */
+  reduceShake: boolean;
+}
+
+/** v3: lifetime bests feeding achievements */
+export interface Records {
+  maxCombo: number;
+  maxLevel: number;
+  prisms: number;
+  bombs: number;
+  perfects: number;
 }
 
 export interface DailyRecord {
@@ -16,8 +35,8 @@ export interface DailyRecord {
   card: string;
 }
 
-export interface SaveV2 {
-  v: 2;
+export interface Save {
+  v: 3;
   best: number;
   totalDestroyed: number;
   plays: number;
@@ -40,14 +59,26 @@ export interface SaveV2 {
     progress: number[];
     done: boolean[];
   };
+  /** v3: first-run tutorial finished or skipped */
+  tutorialDone: boolean;
+  /** v3: tutorial reward (30 shards) granted */
+  tutorialRewarded: boolean;
+  records: Records;
+  /** v3: achievement ids already announced */
+  achievements: string[];
 }
 
-export const defaultSave = (): SaveV2 => ({
-  v: 2,
+/** kept for the many call sites written against v2 — the shape is the current schema */
+export type SaveV2 = Save;
+
+export const SAVE_VERSION = 3;
+
+export const defaultSave = (): Save => ({
+  v: 3,
   best: 0,
   totalDestroyed: 0,
   plays: 0,
-  settings: { music: true, sfx: true, haptics: true, theme: 'neon' },
+  settings: { music: true, sfx: true, haptics: 2, theme: 'neon', preview: true, quality: 'auto', reduceShake: false },
   shards: 0,
   shardsEarned: 0,
   upgrades: emptyLevels(),
@@ -56,6 +87,10 @@ export const defaultSave = (): SaveV2 => ({
   rewardDay: -1,
   daily: { records: {}, best: 0, count: 0 },
   missions: { dateKey: '', progress: [0, 0, 0], done: [false, false, false] },
+  tutorialDone: false,
+  tutorialRewarded: false,
+  records: { maxCombo: 0, maxLevel: 0, prisms: 0, bombs: 0, perfects: 0 },
+  achievements: [],
 });
 
 const num = (v: unknown, d = 0, min = 0): number =>
@@ -67,21 +102,25 @@ const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object'
  * Accepts anything (v1 object, v2 object, garbage) and returns a valid v2 save.
  * v1 (`prismrush.v1`: best/totalDestroyed/plays/settings) is preserved field by field.
  */
-export function migrate(raw: unknown): SaveV2 {
+export function migrate(raw: unknown): Save {
   const d = defaultSave();
   const r = obj(raw);
   const s = obj(r.settings);
   const themeOk = THEME_RULES.some((t) => t.id === s.theme);
-  const out: SaveV2 = {
-    v: 2,
+  const out: Save = {
+    v: 3,
     best: num(r.best),
     totalDestroyed: num(r.totalDestroyed),
     plays: num(r.plays),
     settings: {
       music: bool(s.music, true),
       sfx: bool(s.sfx, true),
-      haptics: bool(s.haptics, true),
+      // v1/v2 stored a boolean → true = strong, false = off
+      haptics: typeof s.haptics === 'boolean' ? (s.haptics ? 2 : 0) : (Math.min(2, num(s.haptics, 2)) as HapticLevel),
       theme: themeOk ? (s.theme as ThemeId) : 'neon',
+      preview: bool(s.preview, true),
+      quality: ['auto', 'high', 'medium', 'low'].includes(s.quality as string) ? (s.quality as Quality) : 'auto',
+      reduceShake: bool(s.reduceShake, false),
     },
     shards: num(r.shards),
     shardsEarned: num(r.shardsEarned),
@@ -91,7 +130,14 @@ export function migrate(raw: unknown): SaveV2 {
     rewardDay: num(r.rewardDay, -1, -1),
     daily: d.daily,
     missions: d.missions,
+    // v1/v2 players have already played: never push the first-run tutorial on them
+    tutorialDone: bool(r.tutorialDone, num(r.plays) > 0),
+    tutorialRewarded: bool(r.tutorialRewarded, false),
+    records: d.records,
+    achievements: Array.isArray(r.achievements) ? r.achievements.filter((x): x is string => typeof x === 'string').slice(0, 64) : [],
   };
+  const rc = obj(r.records);
+  out.records = { maxCombo: Math.min(9, num(rc.maxCombo)), maxLevel: num(rc.maxLevel), prisms: num(rc.prisms), bombs: num(rc.bombs), perfects: num(rc.perfects) };
   const up = obj(r.upgrades);
   for (const u of UPGRADES) out.upgrades[u.id] = Math.min(u.costs.length, num(up[u.id]));
   const st = obj(r.streak);

@@ -46,8 +46,8 @@ async function forceGameOver(page) {
     await p.goto(URL); await p.waitForTimeout(1300);
     const best = await p.locator('.title-best').textContent();
     ok('v1 save migrated (best 4,170 kept)', /4,170/.test(best || ''), best);
-    const v2 = await p.evaluate(() => JSON.parse(localStorage.getItem('prismrush.v2') || '{}'));
-    ok('v2 written with music=false preserved', v2.v === 2 && v2.settings && v2.settings.music === false);
+    const v3 = await p.evaluate(() => JSON.parse(localStorage.getItem('prismrush.v3') || '{}'));
+    ok('v1 → v3 written with music=false preserved, veteran skips tutorial', v3.v === 3 && v3.settings && v3.settings.music === false && v3.tutorialDone === true);
     await ctx.close();
   }
 
@@ -278,6 +278,165 @@ async function forceGameOver(page) {
     const gone = await ap.evaluate(() => ({ s: window.__prism.account.session, users: localStorage.getItem('prismrush.accounts.v1') || '' }));
     ok('S3 delete account removes the user (confirm step)', gone.s === null && !gone.users.includes('neo@prism.test'));
     await actx.close();
+  }
+
+  // ───────────── stage 4: FTUE, transitions, preview, accessibility, quality, layout ─────────────
+  {
+    const fctx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'en-US', deviceScaleFactor: 2 });
+    const fp = await fctx.newPage(); watch(fp, 'ftue');
+    await fp.goto(URL);
+    await fp.waitForTimeout(1300);
+    if (await fp.locator('[data-testid=claim]').isVisible()) await fp.click('[data-testid=claim]');
+    const shards0 = await fp.evaluate(() => window.__prism.progress.data.shards);
+    await fp.click('[data-testid=play]');
+    await fp.waitForTimeout(250);
+    ok('S4 veil fades on the title → board switch', (await fp.locator('.veil.fading').count()) === 1);
+    ok('S4 first run = welcome board (prism above the launcher)', (await fp.evaluate(() => { const g = window.__prism.game; const b = g.cell(2, 3); return g.seed === 'welcome' && b.alive && b.type === 4; })));
+    ok('S4 tutorial step 1 shown + pulsing ring', /Drag anywhere to aim/.test((await fp.locator('[data-testid=tut-text]').textContent()) || '') &&
+      (await fp.evaluate(() => window.__prism.renderer.ring2.active)));
+    await fp.addStyleTag({ content: '.fps{display:none!important}' });
+    await fp.mouse.move(195, 720); await fp.mouse.down();
+    await fp.mouse.move(196, 420, { steps: 6 });
+    await fp.waitForTimeout(400);
+    ok('S4 holding the aim advances to step 2 (release to fire)', (await fp.locator('.tutorial').getAttribute('data-step')) === '2');
+    ok('S4 ring follows the finger', (await fp.evaluate(() => Math.abs(window.__prism.renderer.ring2.y - 520) < 200)));
+    await fp.screenshot({ path: `${OUT}/9-tutorial.png` });
+    await fp.mouse.up();
+    await fp.waitForTimeout(150);
+    await fp.waitForFunction(() => window.__prism.progress.data.tutorialDone, null, { timeout: 15000 });
+    const ft = await fp.evaluate(() => ({ d: window.__prism.game.destroyed, p: window.__prism.game.prismsDestroyed, t: window.__prism.game.elapsed, s: window.__prism.progress.data.shards, r: window.__prism.progress.data.tutorialRewarded }));
+    ok('S4 first break + first split well inside 45 s', ft.d >= 1 && ft.p >= 1 && ft.t < 45, JSON.stringify(ft));
+    ok('S4 tutorial complete → +30 shards, saved', ft.r === true && ft.s === shards0 + 30 && (await fp.evaluate(() => JSON.parse(localStorage.getItem('prismrush.v3')).tutorialDone)));
+    await fp.waitForTimeout(250);
+    ok('S4 tutorial card hidden after completion', !(await fp.locator('.tutorial').isVisible()));
+    // material SFX: a TOUGH block in the path uses the metal voice
+    await fp.waitForFunction(() => window.__prism.game.canFire() || window.__prism.state !== 'play', null, { timeout: 40000 });
+    await fp.evaluate(() => { const g = window.__prism.game; const b = g.cell(5, 3); b.alive = true; b.type = 1; b.hp = b.maxHp = 6; b.fuse = -1; });
+    await drag(fp, 195, 700, 196, 300);
+    await fp.waitForFunction(() => window.__prism.audio.lastMaterial === 1, null, { timeout: 8000 }).catch(() => undefined);
+    ok('S4 material SFX: tough hit → metal voice', (await fp.evaluate(() => window.__prism.audio.lastMaterial)) === 1);
+    // pause ducks the music by 8 dB instead of stopping it
+    await fp.waitForFunction(() => window.__prism.game.canFire(), null, { timeout: 40000 });
+    await fp.getByRole('button', { name: 'PAUSED' }).click();
+    ok('S4 pause ducks music (−8 dB), modal enters with transition', (await fp.evaluate(() => window.__prism.audio.isDucked)) &&
+      (await fp.locator('.modal.entering').count()) >= 1);
+    await fp.waitForTimeout(250);
+    ok('S4 transition class removed after 180 ms', (await fp.locator('.modal.entering').count()) === 0);
+    ok('S4 modal card animates from scale .96 (pop)', (await fp.evaluate(() => { const st = [...document.styleSheets].flatMap((x) => [...x.cssRules]).find((r) => r.name === 'pop'); return !!st && /scale\(0?\.96\)/.test(st.cssText); })));
+    // settings: preview toggle, reduced shake, haptics level, colour-blind palette, manual quality
+    await fp.getByRole('button', { name: 'Settings' }).click();
+    await fp.click('[data-testid=set-preview]');
+    await fp.click('[data-testid=set-reduceShake]');
+    await fp.click('[data-testid=haptics-1]');
+    await fp.click('[data-testid=theme-cbDeut]');
+    await fp.click('[data-testid=quality-low]');
+    const st = await fp.evaluate(() => ({ s: window.__prism.progress.data.settings, prev: window.__prism.renderer.showPreview, shake: window.__prism.renderer.shakeScale, q: window.__prism.renderer.quality }));
+    ok('S4 next-row preview toggle', st.s.preview === false && st.prev === false);
+    ok('S4 a11y: reduced shake + 3-level haptics', st.s.reduceShake === true && st.shake === 0.25 && st.s.haptics === 1);
+    ok('S4 a11y: colour-blind palette selectable (free)', st.s.theme === 'cbDeut');
+    ok('S4 manual quality = low applies immediately', st.s.quality === 'low' && st.q === 0);
+    await fp.click('[data-testid=set-preview]');
+    await fp.click('[data-testid=quality-auto]');
+    await fp.getByRole('button', { name: 'Close' }).last().click();
+    await fp.getByRole('button', { name: 'Resume' }).click();
+    ok('S4 resume un-ducks the music', !(await fp.evaluate(() => window.__prism.audio.isDucked)));
+    ok('S4 preview strip shows the exact next row', (await fp.evaluate(() => window.__prism.renderer.showPreview && [...window.__prism.game.nextRow].some((x) => x >= 0))));
+    // BGM layers by level band
+    const layers = await fp.evaluate(() => { const a = window.__prism.audio; a.setIntensity(4, 0); const l4 = a.layerState; a.setIntensity(7, 0); const l7 = a.layerState; a.setIntensity(1, 0); return { l4, l7 }; });
+    ok('S4 BGM: kick layer from LV4, lead layer from LV7', layers.l4[4] === 1 && layers.l4[5] === 0 && layers.l7[5] === 1);
+    // auto quality under real CPU throttling (CDP)
+    const cdp = await fctx.newCDPSession(fp);
+    await cdp.send('Emulation.setCPUThrottlingRate', { rate: 24 });
+    const q0 = await fp.evaluate(() => window.__prism.renderer.quality);
+    for (let i = 0; i < 3; i++) {
+      await fp.waitForFunction(() => window.__prism.game.canFire() || window.__prism.state !== 'play', null, { timeout: 60000 });
+      if ((await fp.evaluate(() => window.__prism.state)) !== 'play') break;
+      await drag(fp, 195, 700, 120 + i * 60, 330);
+    }
+    await fp.waitForFunction(() => window.__prism.renderer.quality < 2 || window.__prism.state !== 'play', null, { timeout: 20000 }).catch(() => undefined);
+    const q1 = await fp.evaluate(() => window.__prism.renderer.quality);
+    await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+    ok('S4 auto quality steps down when fps < 45 for 3 s (CPU ×24 throttle)', q0 === 2 && q1 < 2, `q0=${q0} q1=${q1}`);
+    // first game over → retry focused after 0.6 s, backdrop tap restarts
+    await forceGameOver(fp);
+    await fp.waitForTimeout(750);
+    ok('S4 first game over: "Play again" auto-focused after 0.6 s', (await fp.evaluate(() => document.activeElement?.dataset?.testid)) === 'retry');
+    await fp.screenshot({ path: `${OUT}/10-first-over.png` });
+    await fp.mouse.click(195, 40); // backdrop, outside the card
+    await fp.waitForTimeout(300);
+    ok('S4 one tap on the backdrop restarts', (await fp.evaluate(() => window.__prism.state)) === 'play' && (await fp.evaluate(() => window.__prism.game.turn)) === 0);
+    await fctx.close();
+
+    // skip path: no reward, never shown again
+    const sctx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'ko-KR' });
+    const sp = await sctx.newPage(); watch(sp, 'skip');
+    await sp.goto(URL); await sp.waitForTimeout(1300);
+    if (await sp.locator('[data-testid=claim]').isVisible()) await sp.click('[data-testid=claim]');
+    const s0 = await sp.evaluate(() => window.__prism.progress.data.shards);
+    await sp.click('[data-testid=play]'); await sp.waitForTimeout(250);
+    ok('S4 tutorial is localised (ko)', /드래그/.test((await sp.locator('[data-testid=tut-text]').textContent()) || ''));
+    await sp.click('[data-testid=tut-skip]'); await sp.waitForTimeout(250);
+    const sk = await sp.evaluate(() => ({ done: window.__prism.progress.data.tutorialDone, s: window.__prism.progress.data.shards, ring: window.__prism.renderer.ring2.active }));
+    ok('S4 skip: tutorial done, no reward, ring off', sk.done && sk.s === s0 && !sk.ring && !(await sp.locator('.tutorial').isVisible()));
+    await sctx.close();
+
+    // landscape phone → rotate prompt
+    const lctx = await browser.newContext({ viewport: { width: 844, height: 390 }, isMobile: true, hasTouch: true, locale: 'en-US' });
+    const lp = await lctx.newPage(); watch(lp, 'landscape');
+    await lp.goto(URL); await lp.waitForTimeout(1300);
+    ok('S4 landscape phone shows "rotate to portrait"', await lp.locator('[data-testid=rotate]').isVisible() && /rotate/.test((await lp.locator('[data-testid=rotate]').textContent()) || ''));
+    await lctx.close();
+
+    // 360×640: HUD pieces don't overlap, title hub fits
+    const xctx = await browser.newContext({ viewport: { width: 360, height: 640 }, locale: 'ko-KR', deviceScaleFactor: 2 });
+    const xp = await xctx.newPage(); watch(xp, '360');
+    await xp.goto(URL); await xp.waitForTimeout(1300);
+    if (await xp.locator('[data-testid=claim]').isVisible()) await xp.click('[data-testid=claim]');
+    await xp.waitForTimeout(300);
+    const hub = await xp.evaluate(() => {
+      const ids = ['account', 'shards', 'daily', 'play', 'lab', 'leaderboard'];
+      const rs = ids.map((id) => document.querySelector(`[data-testid=${id}]`).getBoundingClientRect());
+      let overlap = false;
+      for (let i = 0; i < rs.length; i++) for (let j = i + 1; j < rs.length; j++) {
+        const a = rs[i], b = rs[j];
+        if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) overlap = true;
+      }
+      const play = rs[3];
+      return { overlap, playVisible: play.bottom <= innerHeight && play.top >= 0 };
+    });
+    ok('S4 360×640 title hub: no overlapping controls, PLAY on screen', !hub.overlap && hub.playVisible, JSON.stringify(hub));
+    await xp.click('[data-testid=play]'); await xp.waitForTimeout(400);
+    if (await xp.locator('[data-testid=tut-skip]').isVisible()) await xp.click('[data-testid=tut-skip]');
+    const hud = await xp.evaluate(() => {
+      const r = window.__prism.renderer, o = { x: 0, y: 0 };
+      const pb = document.querySelector('.pause-btn').getBoundingClientRect();
+      const pts = [[26, 62], [130, 62], [350, 74], [350, 128], [500, 74]].map(([x, y]) => { r.toClient(x, y, o); return { x: o.x, y: o.y }; });
+      const hit = pts.some((p) => p.x >= pb.left && p.x <= pb.right && p.y >= pb.top && p.y <= pb.bottom);
+      r.toClient(700, 0, o);
+      return { hit, pause: [pb.left, pb.top, pb.right, pb.bottom], boardRight: o.x, w: innerWidth };
+    });
+    ok('S4 360×640 HUD: level/score/best never under the pause button', !hud.hit, JSON.stringify(hud));
+    await xp.screenshot({ path: `${OUT}/11-360x640.png` });
+    await xctx.close();
+  }
+
+  // legal pages (served from dist/, deployed to Pages /privacy/ and /terms/)
+  {
+    const gctx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'ko-KR' });
+    const gp = await gctx.newPage(); watch(gp, 'legal');
+    const base = URL.replace(/\?.*$/, '');
+    await gp.goto(base + 'privacy/');
+    ok('S4 /privacy/ auto-selects Korean for ko devices', /개인정보 처리방침/.test((await gp.locator('article[data-lang=ko]').textContent()) || '') && await gp.locator('article[data-lang=ko]').isVisible() && !(await gp.locator('article[data-lang=en]').isVisible()));
+    await gp.click('button[data-l=en]');
+    ok('S4 /privacy/ English toggle + table rendered', await gp.locator('article[data-lang=en]').isVisible() && (await gp.locator('article[data-lang=en] table td').count()) >= 8);
+    await gp.goto(base + 'terms/?lang=en');
+    ok('S4 /terms/ renders (en via ?lang)', /Terms of Use/.test((await gp.locator('article[data-lang=en] h1').textContent()) || ''));
+    await gp.goto(URL); await gp.waitForTimeout(1300);
+    if (await gp.locator('[data-testid=claim]').isVisible()) await gp.click('[data-testid=claim]');
+    await gp.click('.gear'); await gp.waitForTimeout(250);
+    const href = await gp.locator('[data-testid=legal-privacy]').getAttribute('href');
+    ok('S4 settings link to the privacy policy (ko)', href === 'https://silkmini9012-bit.github.io/prism-rush/privacy/?lang=ko', href || '');
+    await gctx.close();
   }
 
   // P0-3: desktop side panel shows run stats, not the seed (no ?debug)

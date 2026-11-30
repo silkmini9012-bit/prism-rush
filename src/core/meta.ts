@@ -117,7 +117,7 @@ export function totalPurchases(levels: UpgradeLevels): number {
 
 // ───────────── themes (unlock rules only; colours live in src/render/themes.ts) ─────────────
 
-export type ThemeId = 'neon' | 'ice' | 'sunset' | 'toxic' | 'royal' | 'gold';
+export type ThemeId = 'neon' | 'ice' | 'cbDeut' | 'cbTrit' | 'sunset' | 'toxic' | 'royal' | 'gold';
 
 export interface UnlockStats {
   bestStreak: number;
@@ -135,6 +135,9 @@ export interface ThemeRule {
 export const THEME_RULES: readonly ThemeRule[] = [
   { id: 'neon', need: null },
   { id: 'ice', need: null },
+  // accessibility palettes are always free
+  { id: 'cbDeut', need: null },
+  { id: 'cbTrit', need: null },
   { id: 'sunset', need: { kind: 'bestStreak', value: 3 } },
   { id: 'toxic', need: { kind: 'totalDestroyed', value: 500 } },
   { id: 'royal', need: { kind: 'labPurchases', value: 10 } },

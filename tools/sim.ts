@@ -12,6 +12,7 @@ const lv = emptyLevels();
 for (const u of UPGRADES) if (u.id !== 'revive' && (arg === 'max' || arg === u.id)) lv[u.id] = u.costs.length;
 const loadout = gameOptionsFrom(lv);
 let totShards = 0;
+let perfects = 0;
 
 const runs = Number(process.argv[2] ?? 40);
 const AIM_SECONDS = 2.2; // human think + drag time per turn
@@ -42,6 +43,7 @@ for (let i = 0; i < runs; i++) {
         if (e.type === Ev.PrismSplit) prismSplits++;
         if (e.type === Ev.Explode) bombs++;
         if (e.type === Ev.Combo && e.v >= 5) combos++;
+        if (e.type === Ev.Perfect) perfects++;
       }
       g.eventCount = 0;
     }
@@ -57,5 +59,6 @@ for (let i = 0; i < runs; i++) {
 durations.sort((a, b) => a - b);
 console.log(`runs=${runs} avgDur=${(totT / runs).toFixed(0)}s median=${durations[runs >> 1]!.toFixed(0)}s p10=${durations[Math.floor(runs * 0.1)]!.toFixed(0)} p90=${durations[Math.floor(runs * 0.9)]!.toFixed(0)}`);
 console.log(`avgTurns=${(totTurns / runs).toFixed(1)} avgScore=${(totScore / runs).toFixed(0)} avgLevel=${(totLvl / runs).toFixed(1)} maxBalls=${maxBalls}`);
+console.log(`perfects/run=${(perfects / runs).toFixed(1)}`);
 console.log(`shards/run=${(totShards / runs).toFixed(0)}`);
 console.log(`prismSplits/run=${(prismSplits / runs).toFixed(1)} explosions/run=${(bombs / runs).toFixed(1)} combo5+/run=${(combos / runs).toFixed(1)}`);

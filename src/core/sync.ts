@@ -28,6 +28,14 @@ export function mergeProgress(server: SaveV2, local: SaveV2): SaveV2 {
   const recs = { ...s.daily.records };
   for (const [k, v] of Object.entries(l.daily.records)) if (!recs[k] || v.score > recs[k]!.score) recs[k] = v;
   out.daily = { records: recs, best: max(s.daily.best, l.daily.best), count: max(s.daily.count, l.daily.count, Object.keys(recs).length) };
+  out.tutorialDone = s.tutorialDone || l.tutorialDone;
+  out.tutorialRewarded = s.tutorialRewarded || l.tutorialRewarded;
+  out.records = {
+    maxCombo: max(s.records.maxCombo, l.records.maxCombo), maxLevel: max(s.records.maxLevel, l.records.maxLevel),
+    prisms: max(s.records.prisms, l.records.prisms), bombs: max(s.records.bombs, l.records.bombs),
+    perfects: max(s.records.perfects, l.records.perfects),
+  };
+  out.achievements = [...new Set([...s.achievements, ...l.achievements])];
   // missions: same day → per-mission max / OR; different day → the newer day wins
   if (s.missions.dateKey === l.missions.dateKey) {
     out.missions = {

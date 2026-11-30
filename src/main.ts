@@ -16,6 +16,8 @@ import { storageOk } from './ui/storage';
 import { Progress, RunMode } from './ui/progress';
 import { buzz, hideNativeSplash, initPlatform, setHaptics, shareText } from './platform/platform';
 import { createBackend } from './platform/backend';
+import { QualityGovernor } from './core/quality';
+import { WELCOME_SEED } from './core/generator';
 import { Account, SubmitStatus } from './ui/account';
 import { AccountScreens } from './ui/accountScreens';
 
@@ -47,6 +49,25 @@ audio.setMusic(data.settings.music);
 audio.setSfx(data.settings.sfx);
 setHaptics(data.settings.haptics);
 renderer.setTheme(themeById(data.settings.theme));
+const quality = new QualityGovernor();
+function applyVisualSettings(): void {
+  quality.setMode(data.settings.quality);
+  renderer.quality = quality.level;
+  renderer.shakeScale = data.settings.reduceShake ? 0.25 : 1;
+  renderer.showPreview = data.settings.preview;
+}
+applyVisualSettings();
+
+/** destroy pitch per block colour (semitones): normal 0, tough −3, bomb −7, split +5, prism +9 */
+const DESTROY_SEMIS = [0, -3, -7, 5, 9];
+const PERFECT_SLOWMO = 0.06;
+
+// ───── FTUE tutorial state ─────
+let tutStep = 0; // 0 = off, 1 aim, 2 release, 3 hit the prism
+let tutAimT = 0;
+let tutTurns = 0;
+/** debug-only (?debug=1): freeze sim + particles for store screenshots */
+let frozen = false;
 
 let state: State = 'boot';
 let mode: RunMode = 'normal';
@@ -82,6 +103,7 @@ const screens: Screens = new Screens(uiRoot, {
   onBuy: (id, ev) => buyUpgrade(id, ev),
   onClaimChest: (ev) => claimChest(ev),
   onRevive: (yes) => answerRevive(yes),
+  onSkipTutorial: (): void => endTutorial(false),
   onOpenLab: (): void => screens.openLab(() => ({ shards: data.shards, levels: data.upgrades })),
   onOpenAccount: (): void => accountUi?.open(),
   onOpenLeaderboard: (): void => accountUi?.openLeaderboard('daily'),
@@ -193,7 +215,9 @@ function checkMissionsLive(): void {
 // ───────────────────────────── state transitions ─────────────────────────────
 
 function goTitle(): void {
+  if (state !== 'title' && state !== 'boot') screens.fadeVeil();
   state = 'title';
+  if (tutStep) { tutStep = 0; screens.hideTutorial(); renderer.ring2.active = false; }
   audio.stopMusic();
   renderer.particles.clear();
   renderer.hideBlocks = false;
@@ -216,9 +240,12 @@ function startRun(m: RunMode): void {
   audio.unlock();
   audio.click();
   mode = m;
+  // FTUE: the very first casual run is the fixed welcome board + 3-step tutorial
+  const tutorial = m === 'normal' && progress.needsTutorial;
   progress.beginRun(m);
   game.configure(progress.optionsFor(m));
-  game.reset(progress.seedFor(m));
+  game.reset(tutorial ? WELCOME_SEED : progress.seedFor(m));
+  screens.fadeVeil();
   renderer.particles.clear();
   renderer.hideBlocks = false;
   renderer.displayScore = 0;
@@ -227,7 +254,22 @@ function startRun(m: RunMode): void {
   slowmo = 0;
   aim.active = false;
   hud.best = data.best;
-  hud.hint = firstShot ? t('aimHint') : m === 'daily' ? t('dailyRun', { key: progress.todayKey }) : m === 'practice' ? t('practiceNote') : '';
+  hud.hint = tutorial ? '' : firstShot ? t('aimHint') : m === 'daily' ? t('dailyRun', { key: progress.todayKey }) : m === 'practice' ? t('practiceNote') : '';
+  tutStep = tutorial ? 1 : 0;
+  tutAimT = 0;
+  tutTurns = 0;
+  if (tutorial) {
+    // card sits in the empty band between the welcome rows and the drag area
+    renderer.toClient(0, 560, tmp);
+    document.documentElement.style.setProperty('--tut-top', `${Math.round(tmp.y)}px`);
+    screens.showTutorial(1, t('tut1'));
+    renderer.ring2.active = true;
+    renderer.ring2.x = LAUNCH_X;
+    renderer.ring2.y = 900; // suggested drag start, straight above the launcher
+  } else {
+    screens.hideTutorial();
+    renderer.ring2.active = false;
+  }
   state = 'play';
   sidesDirty = true;
   screens.showGame();
@@ -252,12 +294,53 @@ function setPaused(p: boolean): void {
     state = 'paused';
     aim.active = false;
     screens.showPause(true);
-    audio.stopMusic();
+    audio.duck(true); // −8 dB, music keeps going
   } else if (!p && state === 'paused') {
     state = 'play';
     screens.showPause(false);
     last = performance.now();
-    audio.startMusic();
+    audio.duck(false);
+  }
+}
+
+/** Tutorial step machine: aim (hold ≥0.25 s) → release → hit the prism (split) → reward. */
+function tutorialTick(dt: number): void {
+  if (!tutStep) return;
+  if (tutStep === 1) {
+    if (aim.active) {
+      tutAimT += dt;
+      if (tutAimT >= 0.25) { tutStep = 2; screens.showTutorial(2, t('tut2')); }
+    }
+  }
+  if (aim.active && tutStep <= 2) {
+    // ring follows the finger (world point at the drag position)
+    renderer.ring2.x = aimFinger.x;
+    renderer.ring2.y = aimFinger.y;
+  }
+}
+
+function tutorialFired(): void {
+  if (tutStep === 1 || tutStep === 2) {
+    tutStep = 3;
+    screens.showTutorial(3, t('tut3'));
+    // point the ring at the prism if it is still there
+    const pr = game.grid.findIndex((b) => b.alive && b.type === BlockType.Prism);
+    if (pr >= 0) { renderer.ring2.x = (pr % 7) * 100 + 50; renderer.ring2.y = 178 + Math.floor(pr / 7) * 100 + 50; } else renderer.ring2.active = false;
+  }
+}
+
+function endTutorial(finished: boolean): void {
+  if (!tutStep && !progress.needsTutorial) return;
+  tutStep = 0;
+  renderer.ring2.active = false;
+  screens.hideTutorial();
+  const reward = progress.completeTutorial(finished);
+  if (reward > 0) {
+    screens.toast(t('tutDone', { n: reward }), 2600);
+    renderer.popup(WORLD_W / 2, 560, `+${reward} ◆`, LIVE.accent, 52, 1.4, true, POPUP_BANNER);
+    audio.levelUp();
+    buzz('success');
+    account?.schedulePush();
   }
 }
 
@@ -266,7 +349,7 @@ function startDying(): void {
   dyingT = 0;
   aim.active = false;
   audio.gameOver();
-  audio.stopMusic();
+  audio.filterDown(); // music sweeps down under the shatter, then stops
   buzz('heavy');
   renderer.addTrauma(0.9);
   renderer.flash(1);
@@ -300,6 +383,10 @@ function finishRun(): void {
     stats: t('stats', { level: game.level, combo: game.maxCombo, blocks: game.destroyed }),
   }, () => audio.hit(12));
   for (const id of r.newThemes) screens.toast(t('unlocked', { name: t(`t_${id}` as StrKey) }), 2600);
+  for (const id of r.newAchievements) screens.toast(t('achUnlocked', { name: t(`a_${id}` as StrKey) }), 2600);
+  // first game over ever: focus "Play again" after 0.6 s → one tap restarts
+  if (data.plays === 1 && mode === 'normal') screens.focusRetry(600);
+  if (tutStep) endTutorial(tutStep === 3);
   void submitRun(true);
   if (!storageOk) screens.toast(t('storageOff'), 3000);
 }
@@ -329,6 +416,7 @@ function applySettings(s: Settings): void {
   audio.setSfx(s.sfx);
   setHaptics(s.haptics);
   if (themeChanged) renderer.setTheme(themeById(s.theme));
+  applyVisualSettings();
   progress.persist();
 }
 
@@ -343,8 +431,11 @@ async function doShare(): Promise<void> {
 
 // ───────────────────────────── input ─────────────────────────────
 
+const aimFinger = { x: 0, y: 0 };
 function updateAim(clientX: number, clientY: number): void {
   renderer.toWorld(clientX, clientY, tmp);
+  aimFinger.x = tmp.x;
+  aimFinger.y = tmp.y;
   const dx = tmp.x - LAUNCH_X, dy = tmp.y - (LAUNCH_Y - 12);
   // finger below the floor line = cancel zone
   if (tmp.y > FLOOR_Y + 40 || Math.hypot(dx, dy) < 30) {
@@ -377,6 +468,7 @@ const release = (e: PointerEvent, cancel: boolean): void => {
   if (aim.active && game.fire(aim.dx, aim.dy)) {
     firstShot = false;
     hud.hint = '';
+    tutorialFired();
   }
   aim.active = false;
 };
@@ -396,6 +488,9 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+// landscape on a touch device → the CSS "rotate to portrait" overlay shows; pause the run
+const landscape = window.matchMedia('(orientation: landscape) and (max-height: 520px) and (hover: none)');
+landscape.addEventListener('change', (e) => { if (e.matches) setPaused(true); });
 
 // ───────────────────────────── events → juice ─────────────────────────────
 
@@ -413,13 +508,13 @@ function handleEvents(): void {
         renderer.sparks(e.x, e.y, BlockType.Normal, 2);
         break;
       case Ev.Hit:
-        audio.hit(Math.min(12, game.combo * 2));
+        audio.hitMaterial(e.kind, Math.min(12, game.combo * 2));
         renderer.sparks(e.x, e.y, e.kind, 3);
         renderer.addTrauma(0.04);
         break;
       case Ev.Destroy: {
         const combo = Math.max(1, game.combo);
-        audio.destroy(false);
+        audio.destroy(false, DESTROY_SEMIS[e.kind] ?? 0);
         buzz('light');
         renderer.burst(e.x, e.y, e.kind, 0.8 + combo * 0.06);
         renderer.addTrauma(0.1 + combo * 0.02);
@@ -452,6 +547,15 @@ function handleEvents(): void {
       case Ev.PrismSplit:
         audio.refract();
         renderer.refractFlash(e.x, e.y);
+        if (tutStep === 3) endTutorial(true);
+        break;
+      case Ev.Perfect:
+        // PERFECT: edge light sweep + 60 ms slow-mo
+        renderer.edgeSweep();
+        renderer.popup(WORLD_W / 2, 360, t('perfect'), '#ffffff', 58, 0.9, true, POPUP_COMBO);
+        slowmo = Math.max(slowmo, PERFECT_SLOWMO);
+        audio.combo(9);
+        buzz('medium');
         break;
       case Ev.SplitGain:
         audio.gain();
@@ -485,6 +589,7 @@ function handleEvents(): void {
         break;
       case Ev.TurnEnd:
         audio.setIntensity(game.level, 0);
+        if (tutStep === 3 && ++tutTurns >= 4) endTutorial(true); // kept missing the prism: don't nag forever
         checkMissionsLive();
         sidesDirty = true;
         break;
@@ -525,13 +630,31 @@ if (debug) {
     audio,
     hud,
     get account() { return account; },
+    quality,
+    get tutStep() { return tutStep; },
+    set freeze(v: boolean) { frozen = v; },
   };
 }
 
 function frame(now: number): void {
   requestAnimationFrame(frame);
-  const rawDt = Math.min(MAX_FRAME_DT, Math.max(0, (now - last) / 1000));
+  const realDt = Math.max(0, (now - last) / 1000);
+  const rawDt = Math.min(MAX_FRAME_DT, realDt);
   last = now;
+
+  if (state === 'play') {
+    tutorialTick(rawDt);
+    // auto quality: 3 s windows of real frame time during play
+    if (quality.tick(realDt)) {
+      renderer.quality = quality.level;
+      screens.toast(t('qualityLowered'), 2200);
+    }
+  }
+
+  if (frozen) {
+    renderer.draw(game, 1, 'play', aim, hud);
+    return;
+  }
 
   if (state === 'play' || state === 'dying') {
     hitstopCool -= rawDt;
@@ -587,7 +710,8 @@ function frame(now: number): void {
       const u = data.upgrades;
       fpsEl.textContent = `${Math.round(fpsFrames / fpsT)} fps · ${renderer.particles.count}p · ${game.activeBallCount()}b\n` +
         `◆${data.shards} · seed ${game.seed} · ${mode}\n` +
-        `up b${u.startBalls} d${u.damage} c${u.comboWindow} s${u.specialRate} g${u.shardGain} r${u.revive} · rev ${game.revivesLeft}`;
+        `up b${u.startBalls} d${u.damage} c${u.comboWindow} s${u.specialRate} g${u.shardGain} r${u.revive} · rev ${game.revivesLeft}\n` +
+        `q${renderer.quality}${quality.forced === null ? 'auto' : ''} · tut ${tutStep}`;
       fpsFrames = 0;
       fpsT = 0;
     }

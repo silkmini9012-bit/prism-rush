@@ -13,6 +13,8 @@ import { bakeBlocks, bakeGlow, bakeGrain, bakeLogoPrism, BlockSprites, Sprite } 
 const TAU = Math.PI * 2;
 const FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans KR", sans-serif';
 const SCORE_FONT = `800 66px ${FONT}`;
+const F600_22 = `600 22px ${FONT}`;
+const F600_24 = `600 24px ${FONT}`;
 const MAX_POPUPS = 24;
 const DUST = 30;
 const SHAKE_MAX = 16; // world units at trauma = 1
@@ -83,6 +85,15 @@ export class Renderer {
   private readonly ray: Ray = { x: 0, y: 0, dx: 0, dy: 0 };
   private readonly ray2: Ray = { x: 0, y: 0, dx: 0, dy: 0 };
   private digitW = 40;
+  /** 2 high / 1 medium / 0 low — set from QualityGovernor */
+  quality = 2;
+  /** accessibility: scale for shake + zoom punch (1 normal, 0.25 reduced) */
+  shakeScale = 1;
+  /** next-row preview strip on/off (settings) */
+  showPreview = true;
+  /** FTUE: pulsing ring at a world point (finger or suggested aim) */
+  readonly ring2 = { active: false, x: 0, y: 0 };
+  private sweepT = 0;
   /** blocks hidden after the game-over shatter */
   hideBlocks = false;
   displayScore = 0;
@@ -180,11 +191,16 @@ export class Renderer {
   // ───────────────────────────── effects API ─────────────────────────────
 
   addTrauma(t: number): void {
-    this.trauma = Math.min(1, this.trauma + t);
+    this.trauma = Math.min(1, this.trauma + t * this.shakeScale);
   }
 
   punch(): void {
-    this.zoom = 1.02;
+    if (this.shakeScale >= 1) this.zoom = 1.02;
+  }
+
+  /** PERFECT: a light sweep runs around the board edge */
+  edgeSweep(): void {
+    this.sweepT = 1;
   }
 
   flash(a: number): void {
@@ -205,7 +221,9 @@ export class Renderer {
   burst(x: number, y: number, type: BlockType, intensity: number): void {
     const P = this.particles;
     const color = TYPE_CSS[type];
-    const n = 8 + Math.floor(Math.random() * 7); // 8–14 shards
+    // shard count by material (8–14 band, shifted per type) × quality budget
+    const base = SHARDS_BY_TYPE[type] ?? 10;
+    const n = Math.max(2, Math.round((base - 2 + Math.floor(Math.random() * 5)) * this.particleScale()));
     for (let i = 0; i < n; i++) {
       const a = Math.random() * TAU;
       const sp = 260 + Math.random() * 520 * intensity;
@@ -213,20 +231,26 @@ export class Renderer {
       P.spawn(PK.Shard, x + (Math.random() - 0.5) * 50, y + (Math.random() - 0.5) * 50,
         Math.cos(a) * sp, Math.sin(a) * sp - 260, 0.55 + Math.random() * 0.45, 7 + Math.random() * 10, col);
     }
-    for (let i = 0; i < 6; i++) {
+    const sparks = this.quality === 0 ? 2 : 6;
+    for (let i = 0; i < sparks; i++) {
       const a = Math.random() * TAU, sp = 120 + Math.random() * 380;
       P.spawn(PK.Spark, x, y, Math.cos(a) * sp, Math.sin(a) * sp, 0.3 + Math.random() * 0.3, 26 + Math.random() * 20, color, type);
     }
     P.spawn(PK.Ring, x, y, 0, 0, 0.35, 140 * intensity, color);
-    const rays = 3 + Math.floor(Math.random() * 2);
+    const rays = this.quality === 0 ? 0 : this.quality === 1 ? 2 : 3 + Math.floor(Math.random() * 2);
     for (let i = 0; i < rays; i++) {
       const p = P.spawn(PK.Ray, x, y, 0, 0, 0.28, 240 + Math.random() * 160, color);
       if (p) p.rot = Math.random() * TAU;
     }
   }
 
-  sparks(x: number, y: number, type: BlockType, n: number): void {
+  particleScale(): number {
+    return this.quality === 2 ? 1 : this.quality === 1 ? 0.55 : 0.25;
+  }
+
+  sparks(x: number, y: number, type: BlockType, n0: number): void {
     const color = TYPE_CSS[type];
+    const n = this.quality === 2 ? n0 : Math.max(1, Math.round(n0 * this.particleScale()));
     for (let i = 0; i < n; i++) {
       const a = Math.random() * TAU, sp = 80 + Math.random() * 260;
       this.particles.spawn(PK.Spark, x, y, Math.cos(a) * sp, Math.sin(a) * sp, 0.18 + Math.random() * 0.18, 16 + Math.random() * 12, color, type);
@@ -286,6 +310,7 @@ export class Renderer {
 
   update(dt: number): void {
     this.time += dt;
+    if (this.sweepT > 0) this.sweepT = Math.max(0, this.sweepT - dt / 0.55);
     this.trauma = Math.max(0, this.trauma - TRAUMA_DECAY * dt);
     const s = this.trauma * this.trauma * SHAKE_MAX;
     const t = this.time;
@@ -326,12 +351,15 @@ export class Renderer {
       this.drawTitlePrism();
     } else {
       this.drawFrame(game);
+      if (this.showPreview && !this.hideBlocks) this.drawPreview(game);
       if (!this.hideBlocks) this.drawBlocks(game);
       if (mode === 'play' && aim.active && game.canFire()) this.drawAim(game, aim);
       this.drawBalls(game, alpha);
       this.drawLauncher(game, mode);
     }
     this.drawParticles();
+    if (this.sweepT > 0 && mode !== 'title') this.drawSweep();
+    if (this.ring2.active && mode === 'play') this.drawTutorialRing();
     this.drawPopups();
     if (mode !== 'title') {
       this.worldTransform(false);
@@ -375,7 +403,8 @@ export class Renderer {
     g.globalCompositeOperation = 'lighter';
     // dust
     this.worldTransform(false);
-    for (let i = 0; i < DUST; i++) {
+    const dustN = this.quality === 2 ? DUST : this.quality === 1 ? DUST >> 1 : 0;
+    for (let i = 0; i < dustN; i++) {
       const k = i * 4;
       const s = 10 + this.dust[k + 3]! * 8;
       g.globalAlpha = 0.12 + 0.18 * this.dust[k + 3]! * (0.6 + 0.4 * Math.sin(t * 1.3 + i));
@@ -383,7 +412,7 @@ export class Renderer {
     }
     g.globalCompositeOperation = 'source-over';
     // film grain
-    if (this.grain) {
+    if (this.grain && this.quality === 2) {
       g.setTransform(1, 0, 0, 1, (Math.random() * 160) | 0, (Math.random() * 160) | 0);
       g.globalAlpha = 0.035;
       g.fillStyle = this.grain;
@@ -615,12 +644,24 @@ export class Renderer {
       g.arc(x, y - BALL_R - 1, BALL_R, 0, TAU);
       g.fill();
     }
-    // ball count
-    g.font = `700 30px ${FONT}`;
+    // ball count: 12 dots (one per ball, '+' tint past 12) + ×N
+    const n = game.ownedBalls;
+    const dots = Math.min(12, n);
+    g.globalCompositeOperation = 'source-over';
+    for (let i = 0; i < 12; i++) {
+      const dx = x - 5.5 * 16 + i * 16, dy = y + 56;
+      g.globalAlpha = i < dots ? 1 : 0.16;
+      g.fillStyle = i < dots ? (n > 12 && i === 11 ? '#fff275' : LIVE.ball) : '#9fb8ff';
+      g.beginPath();
+      g.arc(dx, dy, i < dots ? 5 : 4, 0, TAU);
+      g.fill();
+    }
+    g.globalAlpha = 1;
+    g.font = this.font(30);
     g.textAlign = 'left';
     g.textBaseline = 'middle';
     g.fillStyle = INK;
-    g.fillText(BALLS[game.ownedBalls] ?? '', x + 40, y + 18);
+    g.fillText(BALLS[n] ?? '', x + 40, y + 18);
     // pressure pips: turns until the board is forced down
     g.textAlign = 'right';
     g.fillStyle = DIM;
@@ -637,6 +678,69 @@ export class Renderer {
       g.fill();
     }
     g.globalAlpha = 1;
+  }
+
+  /** next row (what spawns on the next descend), translucent mini-blocks above the top wall */
+  private drawPreview(game: Game): void {
+    const g = this.ctx;
+    const y = TOP_Y - 22, h = 14;
+    g.globalCompositeOperation = 'lighter';
+    for (let c = 0; c < COLS; c++) {
+      const t = game.nextRow[c]!;
+      if (t < 0) continue;
+      g.globalAlpha = 0.3 + 0.1 * Math.sin(this.time * 2 + c);
+      g.fillStyle = TYPE_CSS[t as BlockType];
+      g.fillRect(c * CELL + 14, y, CELL - 28, h);
+      if ((game.nextHp[c] ?? 1) > 1) {
+        g.globalAlpha = 0.55;
+        g.fillRect(c * CELL + 14, y - 5, (CELL - 28) * Math.min(1, game.nextHp[c]! / 30), 3);
+      }
+    }
+    g.globalAlpha = 1;
+    g.globalCompositeOperation = 'source-over';
+  }
+
+  /** PERFECT edge sweep: two light heads race around the board perimeter */
+  private drawSweep(): void {
+    const g = this.ctx;
+    const k = 1 - this.sweepT; // 0 → 1
+    const per = 2 * (WORLD_W + (FLOOR_Y - TOP_Y));
+    g.globalCompositeOperation = 'lighter';
+    for (let h = 0; h < 2; h++) {
+      for (let tail = 0; tail < 6; tail++) {
+        let d = ((h === 0 ? k : 1 - k) * per - tail * 26 * (h === 0 ? 1 : -1) + per) % per;
+        let px: number, py: number;
+        if (d < WORLD_W) { px = d; py = TOP_Y; }
+        else if ((d -= WORLD_W) < FLOOR_Y - TOP_Y) { px = WORLD_W; py = TOP_Y + d; }
+        else if ((d -= FLOOR_Y - TOP_Y) < WORLD_W) { px = WORLD_W - d; py = FLOOR_Y; }
+        else { d -= WORLD_W; px = 0; py = FLOOR_Y - d; }
+        const s2 = 120 - tail * 14;
+        g.globalAlpha = this.sweepT * (1 - tail / 6) * 0.9;
+        g.drawImage(tail === 0 ? this.glowWhite : this.glowAccent, px - s2 / 2, py - s2 / 2, s2, s2);
+      }
+    }
+    g.globalAlpha = 1;
+    g.globalCompositeOperation = 'source-over';
+  }
+
+  /** FTUE ring: pulsing double ring at the finger / suggested aim point */
+  private drawTutorialRing(): void {
+    const g = this.ctx;
+    const p = (this.time * 1.4) % 1;
+    g.globalCompositeOperation = 'lighter';
+    g.strokeStyle = LIVE.accent;
+    for (let i = 0; i < 2; i++) {
+      const f = (p + i * 0.5) % 1;
+      g.globalAlpha = (1 - f) * 0.9;
+      g.lineWidth = 5 - 3 * f;
+      g.beginPath();
+      g.arc(this.ring2.x, this.ring2.y, 26 + f * 70, 0, TAU);
+      g.stroke();
+    }
+    g.globalAlpha = 0.5 + 0.3 * Math.sin(this.time * 8);
+    g.drawImage(this.glowAccent, this.ring2.x - 40, this.ring2.y - 40, 80, 80);
+    g.globalAlpha = 1;
+    g.globalCompositeOperation = 'source-over';
   }
 
   private drawParticles(): void {
@@ -734,7 +838,7 @@ export class Renderer {
     this.drawOdometer(this.displayScore, WORLD_W / 2, 74);
     g.textAlign = 'center';
     g.textBaseline = 'middle';
-    g.font = `600 22px ${FONT}`;
+    g.font = F600_22;
     g.fillStyle = DIM;
     const bv = Math.max(hud.best, game.score);
     if (bv !== this.bestVal) {
@@ -766,7 +870,7 @@ export class Renderer {
     g.textBaseline = 'middle';
     if (hud.hint) {
       g.textAlign = 'center';
-      g.font = `600 24px ${FONT}`;
+      g.font = F600_24;
       g.globalAlpha = 0.55 + 0.35 * Math.sin(this.time * 3);
       g.fillStyle = INK;
       g.fillText(hud.hint, WORLD_W / 2, DANGER_Y - 70);
@@ -805,6 +909,8 @@ export class Renderer {
   }
 }
 
+/** base shard count per material (Normal, Tough, Bomb, Split, Prism) */
+const SHARDS_BY_TYPE = [10, 13, 14, 9, 12];
 const DIGITS = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
 const NUM: string[] = Array.from({ length: 256 }, (_, i) => String(i));
 const BALLS: string[] = Array.from({ length: 64 }, (_, i) => `×${i}`);

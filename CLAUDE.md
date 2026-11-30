@@ -28,3 +28,10 @@
 - `src/core/verify.ts` and `max_score_for`/`submit_run` in `supabase/schema.sql` must stay identical. Change both + update the parity values in `supabase/test/schema_test.sql`, then run `npm run test:schema`.
 - Passwords (device mode) only via `src/platform/password.ts` (PBKDF2-SHA256, 120k, 16B salt). Never log or store plaintext.
 - Adapters take a `KV` (MemoryKV in tests) so they stay testable in Node.
+
+## Stage 4 additions
+- The first run uses `WELCOME_SEED` (hand-made rows in `generator.ts`). Keep its guarantees (tests in `tools/test-stage4.ts`): hp1, one prism above the launcher, no empty column.
+- Effects must respect `renderer.quality` (0–2) and `renderer.shakeScale`. New particle spawners scale by `particleScale()`.
+- Screens/modals show/hide only via `show()`/`hide()` in `src/ui/screens.ts` (180 ms transitions); never toggle `.hidden` directly on them.
+- Store assets are generated: `npm run store` (graphics + 8 screenshots), `npm run brand` (+ `npm run assets`) for icons. Don't hand-edit the PNGs.
+- Legal pages come from `docs/PRIVACY(.ko).md` / `docs/terms(.ko).md` via `tools/build-legal.mjs` (runs in `npm run build`).

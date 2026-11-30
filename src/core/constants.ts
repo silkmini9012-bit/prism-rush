@@ -52,3 +52,6 @@ export const RECALL_AFTER = 24;
 /** Ball trail: TRAIL_LEN samples taken every TRAIL_EVERY ticks (+ one at every bounce) ≈ 0.4s of path. */
 export const TRAIL_LEN = 16;
 export const TRAIL_EVERY = 3;
+
+/** blocks one ball must destroy between wall touches for a PERFECT shot */
+export const PERFECT_CHAIN = 3;

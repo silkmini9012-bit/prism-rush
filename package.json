@@ -1,23 +1,25 @@
 {
   "name": "prism-rush",
   "private": true,
-  "version": "1.2.0",
+  "version": "1.3.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "node tools/build-legal.mjs && tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "preview": "vite preview",
     "brand": "node tools/make-brand-assets.mjs",
     "assets": "npx -y @capacitor/assets@3.0.5 generate --android --iconBackgroundColor '#070b1e' --iconBackgroundColorDark '#070b1e' --splashBackgroundColor '#070b1e' --splashBackgroundColorDark '#070b1e'",
     "cap:sync": "npm run build && npx cap sync android",
     "sim": "esbuild tools/sim.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/sim.mjs --log-level=warning && node node_modules/.cache/sim.mjs",
-    "test": "npm run -s test:core && npm run -s test:accounts",
+    "test": "npm run -s test:core && npm run -s test:accounts && npm run -s test:stage4",
     "e2e": "node tools/e2e.cjs",
     "career": "esbuild tools/career.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/career.mjs --log-level=warning && node node_modules/.cache/career.mjs",
     "test:core": "esbuild tools/test-core.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/test-core.mjs --log-level=warning && node node_modules/.cache/test-core.mjs",
     "test:accounts": "esbuild tools/test-accounts.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/test-accounts.mjs --log-level=warning && node node_modules/.cache/test-accounts.mjs",
-    "test:schema": "bash tools/test-schema.sh"
+    "test:schema": "bash tools/test-schema.sh",
+    "test:stage4": "esbuild tools/test-stage4.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/test-stage4.mjs --log-level=warning && node node_modules/.cache/test-stage4.mjs",
+    "store": "node tools/make-brand-assets.mjs && node tools/store/render-store.cjs"
   },
   "dependencies": {
     "@capacitor/android": "^7.6.11",

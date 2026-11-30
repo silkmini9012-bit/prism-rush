@@ -7,18 +7,21 @@ import { StatusBar, Style } from '@capacitor/status-bar';
 
 export const isNative = Capacitor.isNativePlatform();
 
-let hapticsOn = true;
+/** 0 = off, 1 = light (everything one notch softer, no heavy), 2 = strong */
+let hapticLevel = 2;
 let lastHaptic = 0;
 
-export function setHaptics(on: boolean): void {
-  hapticsOn = on;
+export function setHaptics(level: number): void {
+  hapticLevel = Math.max(0, Math.min(2, level | 0));
 }
 
 export type Buzz = 'light' | 'medium' | 'heavy' | 'success';
 
 /** Throttled (≥60ms apart, except heavy) so a 30-ball volley doesn't turn into a motor drone. */
-export function buzz(kind: Buzz): void {
-  if (!hapticsOn) return;
+export function buzz(kind0: Buzz): void {
+  if (hapticLevel === 0) return;
+  // light mode: heavy→medium, medium→light, light stays light
+  const kind: Buzz = hapticLevel === 1 ? (kind0 === 'heavy' ? 'medium' : kind0 === 'medium' ? 'light' : kind0) : kind0;
   const now = performance.now();
   if (kind !== 'heavy' && now - lastHaptic < 60) return;
   lastHaptic = now;
@@ -30,7 +33,7 @@ export function buzz(kind: Buzz): void {
     p.catch(() => undefined);
   } else if (typeof navigator.vibrate === 'function') {
     try {
-      navigator.vibrate(kind === 'light' ? 8 : kind === 'medium' ? 16 : kind === 'heavy' ? 40 : [10, 40, 10]);
+      navigator.vibrate(kind === 'light' ? (hapticLevel === 1 ? 5 : 8) : kind === 'medium' ? 16 : kind === 'heavy' ? 40 : [10, 40, 10]);
     } catch {
       /* some browsers throw without user activation */
     }
