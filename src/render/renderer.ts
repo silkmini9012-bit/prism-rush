@@ -6,7 +6,8 @@ import { BLOCK_SIZE, Game, blockLeft, blockTop } from '../core/game';
 import { castRay, Ray } from '../core/aim';
 import { BlockType, Phase } from '../core/types';
 import { ParticlePool, PK } from './particles';
-import { BG, DANGER, DIM, INK, SPECTRUM, TYPE_CSS, TYPE_RGB } from './palette';
+import { applyTheme, DANGER, DIM, INK, LIVE, SPECTRUM, TYPE_CSS, TYPE_RGB } from './palette';
+import { Theme } from './themes';
 import { bakeBlocks, bakeGlow, bakeGrain, bakeLogoPrism, BlockSprites, Sprite } from './sprites';
 
 const TAU = Math.PI * 2;
@@ -27,7 +28,12 @@ interface Popup {
   size: number;
   color: string;
   big: boolean;
+  /** non-zero: only one popup per tag lives at a time (new one replaces the old) */
+  tag: number;
 }
+
+export const POPUP_COMBO = 1;
+export const POPUP_BANNER = 2;
 
 export interface HudInfo {
   best: number;
@@ -58,6 +64,7 @@ export class Renderer {
   private glowSpec: Sprite[] = [];
   private glowBlue!: Sprite;
   private glowViolet!: Sprite;
+  private glowAccent!: Sprite;
   private glowRed!: Sprite;
   private logo!: Sprite;
   private grain: CanvasPattern | null = null;
@@ -90,18 +97,19 @@ export class Renderer {
   constructor(readonly canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext('2d', { alpha: false })!;
     this.glowWhite = bakeGlow(128);
-    for (let t = 0; t <= BlockType.Prism; t++) this.glowType.push(bakeGlow(128, TYPE_RGB[t as BlockType]));
+    this.bakeTypeGlows();
     for (const hex of SPECTRUM) {
       const n = parseInt(hex.slice(1), 16);
       this.glowSpec.push(bakeGlow(128, [(n >> 16) & 255, (n >> 8) & 255, n & 255]));
     }
     this.glowBlue = bakeGlow(256, [40, 110, 255]);
     this.glowViolet = bakeGlow(256, [140, 60, 255]);
+    this.glowAccent = bakeGlow(128, [64, 236, 255]);
     this.glowRed = bakeGlow(128, [255, 50, 90]);
     this.logo = bakeLogoPrism(512);
     this.grain = bakeGrain();
     for (let i = 0; i < MAX_POPUPS; i++) {
-      this.popups.push({ active: false, x: 0, y: 0, text: '', life: 0, max: 1, size: 30, color: INK, big: false });
+      this.popups.push({ active: false, x: 0, y: 0, text: '', life: 0, max: 1, size: 30, color: INK, big: false, tag: 0 });
     }
     for (let i = 0; i < DUST; i++) {
       this.dust[i * 4] = Math.random() * WORLD_W;
@@ -110,6 +118,24 @@ export class Renderer {
       this.dust[i * 4 + 3] = 0.3 + Math.random() * 0.7; // brightness
     }
     this.resize();
+  }
+
+  private bakeTypeGlows(): void {
+    this.glowType.length = 0;
+    for (let t = 0; t <= BlockType.Prism; t++) this.glowType.push(bakeGlow(128, TYPE_RGB[t as BlockType]));
+  }
+
+  /** Switch palette: rewrites live colour tables and re-bakes every sprite derived from them. */
+  setTheme(th: Theme): void {
+    applyTheme(th);
+    this.bakeTypeGlows();
+    this.glowBlue = bakeGlow(256, th.glowA);
+    this.glowViolet = bakeGlow(256, th.glowB);
+    const n = parseInt(th.accent.slice(1), 16);
+    this.glowAccent = bakeGlow(128, [(n >> 16) & 255, (n >> 8) & 255, n & 255]);
+    this.blocks = bakeBlocks(BLOCK_SIZE, this.scale);
+    this.bgFrame = 0;
+    this.bgLevel = -1;
   }
 
   setInsets(t: number, r: number, b: number, l: number): void {
@@ -163,11 +189,13 @@ export class Renderer {
     this.flashA = Math.max(this.flashA, a);
   }
 
-  popup(x: number, y: number, text: string, color: string, size: number, life: number, big = false): void {
+  popup(x: number, y: number, text: string, color: string, size: number, life: number, big = false, tag = 0): void {
+    // E-polish: a new combo popup instantly retires the previous one (no ghosting stack)
+    if (tag !== 0) for (const p of this.popups) if (p.active && p.tag === tag) p.active = false;
     for (const p of this.popups) {
       if (p.active) continue;
       p.active = true;
-      p.x = x; p.y = y; p.text = text; p.color = color; p.size = size; p.life = life; p.max = life; p.big = big;
+      p.x = x; p.y = y; p.text = text; p.color = color; p.size = size; p.life = life; p.max = life; p.big = big; p.tag = tag;
       return;
     }
   }
@@ -216,6 +244,14 @@ export class Renderer {
   }
 
   /** Game over: every block bursts into shards, staggered by row. */
+  /** Celebration burst at a DOM position (Lab purchase etc.). */
+  burstAtClient(cx: number, cy: number, type: BlockType): void {
+    const w = { x: 0, y: 0 };
+    this.toWorld(cx, cy, w);
+    this.burst(w.x, w.y, type, 1.2);
+    this.ring(w.x, w.y, 180, TYPE_CSS[type], 0.5);
+  }
+
   shatterAll(game: Game): void {
     for (let r = 0; r < GRID_ROWS; r++) {
       for (let c = 0; c < COLS; c++) {
@@ -310,7 +346,7 @@ export class Renderer {
       const bw = this.bg.width, bh = this.bg.height;
       b.globalCompositeOperation = 'source-over';
       b.globalAlpha = 1;
-      b.fillStyle = BG;
+      b.fillStyle = LIVE.bg;
       b.fillRect(0, 0, bw, bh);
       b.globalCompositeOperation = 'lighter';
       const big = Math.max(bw, bh) * 1.3;
@@ -493,7 +529,7 @@ export class Renderer {
     // tapered trails, batched by segment index: 7 strokes per colour total instead of 7 per ball
     for (let pass = 0; pass < 2; pass++) {
       const temp = pass === 1;
-      g.strokeStyle = temp ? '#ffd2ff' : '#9fe8ff';
+      g.strokeStyle = temp ? LIVE.ballTemp : LIVE.ball;
       for (let i = 1; i < 8; i++) {
         const f = i / 8;
         g.globalAlpha = 0.08 + f * 0.4;
@@ -538,10 +574,10 @@ export class Renderer {
     const x = LAUNCH_X, y = LAUNCH_Y;
     g.globalCompositeOperation = 'lighter';
     g.globalAlpha = 0.6 + 0.2 * Math.sin(this.time * 3);
-    g.drawImage(this.glowType[BlockType.Normal]!, x - 60, y - 40, 120, 80);
+    g.drawImage(this.glowAccent, x - 60, y - 40, 120, 80);
     g.globalAlpha = 1;
     g.globalCompositeOperation = 'source-over';
-    g.strokeStyle = '#7fe6ff';
+    g.strokeStyle = LIVE.accent;
     g.lineWidth = 3;
     g.lineJoin = 'round';
     g.beginPath();
@@ -690,7 +726,7 @@ export class Renderer {
     g.fillText(`${hud.levelLabel} ${game.level}`, 26, 62);
     const prog = game.rowsCleared % ROWS_PER_LEVEL;
     for (let i = 0; i < ROWS_PER_LEVEL; i++) {
-      g.fillStyle = i < prog ? '#40ecff' : 'rgba(160,190,255,0.2)';
+      g.fillStyle = i < prog ? LIVE.accent : 'rgba(160,190,255,0.2)';
       g.fillRect(26 + i * 20, 88, 15, 5);
     }
     if (hud.hint) {

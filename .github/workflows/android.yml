@@ -18,9 +18,11 @@ jobs:
     timeout-minutes: 40
     env:
       PRISM_VERSION_CODE: ${{ github.run_number }}
-      PRISM_VERSION_NAME: 1.0.${{ github.run_number }}
     steps:
       - uses: actions/checkout@v5
+
+      - name: Version from package.json
+        run: echo "PRISM_VERSION_NAME=$(node -p "require('./package.json').version")" >> "$GITHUB_ENV"
 
       - uses: actions/setup-node@v5
         with:
@@ -112,6 +114,6 @@ jobs:
           gh release delete latest --cleanup-tag --yes || true
           gh release create latest out/*.apk \
             --target "$GITHUB_SHA" \
-            --title "PRISM RUSH $PRISM_VERSION_NAME (latest build)" \
+            --title "PRISM RUSH $PRISM_VERSION_NAME (build $PRISM_VERSION_CODE)" \
             --notes "Automatic build from \`${GITHUB_REF_NAME}\` @ ${GITHUB_SHA::7}. On your phone: download **PrismRush-$PRISM_VERSION_NAME-release.apk** and open it (allow installs from your browser)." \
             --latest

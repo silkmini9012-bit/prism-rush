@@ -1,20 +1,24 @@
 import './style.css';
 import { Game } from './core/game';
 import { assistAim } from './core/aim';
-import { FLOOR_Y, LAUNCH_X, LAUNCH_Y, PHYS_DT, WORLD_W, COMBO_MAX } from './core/constants';
-import { makeSeed } from './core/rng';
+import { FLOOR_Y, LAUNCH_X, LAUNCH_Y, PHYS_DT, WORLD_W, COMBO_MAX, WORLD_H } from './core/constants';
+import { formatCountdown } from './core/daily';
+import type { UpgradeId } from './core/meta';
 import { BlockType, Ev } from './core/types';
-import { Renderer, AimState, HudInfo, Mode } from './render/renderer';
-import { TYPE_CSS } from './render/palette';
+import { Renderer, AimState, HudInfo, Mode, POPUP_COMBO, POPUP_BANNER } from './render/renderer';
+import { LIVE, TYPE_CSS } from './render/palette';
+import { themeById } from './render/themes';
 import { Audio } from './audio/audio';
-import { Screens } from './ui/screens';
-import { t } from './ui/i18n';
-import { load, save, SaveData, Settings } from './ui/storage';
-import { buzz, hideNativeSplash, initPlatform, setHaptics, shareScore } from './platform/platform';
+import { MissionView, missionText, Screens, TitleView } from './ui/screens';
+import { lang, StrKey, t } from './ui/i18n';
+import type { Settings } from './ui/storage';
+import { storageOk } from './ui/storage';
+import { Progress, RunMode } from './ui/progress';
+import { buzz, hideNativeSplash, initPlatform, setHaptics, shareText } from './platform/platform';
 
 declare const __APP_VERSION__: string;
 
-type State = 'boot' | 'title' | 'play' | 'paused' | 'dying' | 'over';
+type State = 'boot' | 'title' | 'play' | 'paused' | 'revive' | 'dying' | 'over';
 
 const MAX_FRAME_DT = 0.033;
 const SLOWMO_TIME = 0.25;
@@ -25,19 +29,24 @@ const HITSTOP_COOLDOWN = 0.12; // real seconds between hitstops so big volleys d
 const DYING_TIME = 1.15;
 const debug = new URLSearchParams(location.search).get('debug') === '1';
 
+document.documentElement.lang = lang;
+
 const canvas = document.getElementById('game') as HTMLCanvasElement;
 const uiRoot = document.getElementById('ui') as HTMLElement;
 const insetProbe = document.getElementById('safe') as HTMLElement;
 
-const data: SaveData = load();
+const progress = new Progress();
+const data = progress.data;
 const game = new Game();
 const renderer = new Renderer(canvas);
 const audio = new Audio();
 audio.setMusic(data.settings.music);
 audio.setSfx(data.settings.sfx);
 setHaptics(data.settings.haptics);
+renderer.setTheme(themeById(data.settings.theme));
 
 let state: State = 'boot';
+let mode: RunMode = 'normal';
 let acc = 0;
 let last = performance.now();
 let hitstop = 0;
@@ -46,20 +55,32 @@ let slowmo = 0;
 let dyingT = 0;
 let firstShot = true;
 let pointerId = -1;
+let lastCard = '';
+let sidesDirty = true;
+let countdownT = 0;
 const aim: AimState = { active: false, dx: 0, dy: -1 };
 const tmp = { x: 0, y: 0 };
 const hud: HudInfo = { best: data.best, levelLabel: t('level'), bestLabel: t('best'), hint: '' };
 
 const screens = new Screens(uiRoot, {
-  onPlay: () => startRun(),
+  onPlay: () => startRun('normal'),
+  onDaily: () => startRun(progress.dailyMode()),
   onPause: () => setPaused(true),
   onResume: () => setPaused(false),
-  onRestart: () => startRun(),
-  onHome: () => goTitle(),
+  onRestart: () => { abandonRun(); startRun(mode === 'daily' ? 'practice' : mode); },
+  onHome: () => { abandonRun(); goTitle(); },
   onShare: () => void doShare(),
   onSettingsChange: (s: Settings) => applySettings(s),
   onClick: () => audio.click(),
-}, () => data.settings, __APP_VERSION__);
+  onBuy: (id, ev) => buyUpgrade(id, ev),
+  onClaimChest: (ev) => claimChest(ev),
+  onRevive: (yes) => answerRevive(yes),
+  onOpenLab: () => screens.openLab(() => ({ shards: data.shards, levels: data.upgrades })),
+}, () => data.settings, () => ({
+  current: data.settings.theme,
+  unlocked: progress.unlockedThemes(),
+  stats: progress.unlockStats() as unknown as Record<string, number>,
+}), __APP_VERSION__);
 
 // ───────────────────────────── layout ─────────────────────────────
 
@@ -67,9 +88,86 @@ function readInsets(): void {
   const cs = getComputedStyle(insetProbe);
   renderer.setInsets(parseFloat(cs.paddingTop) || 0, parseFloat(cs.paddingRight) || 0,
     parseFloat(cs.paddingBottom) || 0, parseFloat(cs.paddingLeft) || 0);
+  // expose the board rect so desktop side panels can sit in the margins
+  const root = document.documentElement.style;
+  root.setProperty('--board-w', `${(WORLD_W * renderer.scale) / renderer.dpr}px`);
+  root.setProperty('--board-h', `${(WORLD_H * renderer.scale) / renderer.dpr}px`);
 }
 window.addEventListener('resize', readInsets);
 readInsets();
+
+// ───────────────────────────── meta glue ─────────────────────────────
+
+function missionViews(live: boolean): MissionView[] {
+  return progress.missions.map((m, i) => ({
+    mission: m,
+    progress: progress.missionProgress(i, live ? game : null),
+    done: data.missions.done[i] ?? false,
+  }));
+}
+
+function titleView(): TitleView {
+  const rec = progress.todayRecord();
+  return {
+    shards: data.shards,
+    streak: data.streak.current,
+    shield: progress.shieldReady,
+    best: data.best,
+    plays: data.plays,
+    destroyed: data.totalDestroyed,
+    dailyKey: progress.todayKey,
+    dailyRecord: rec ? rec.score : null,
+    dailyBest: data.daily.best,
+    countdown: formatCountdown(progress.countdownMs),
+    missions: missionViews(false),
+  };
+}
+
+function runLines(): string[] {
+  const key = progress.todayKey;
+  const lines = [
+    mode === 'normal' ? `${t('play')}` : mode === 'daily' ? t('dailyRun', { key }) : t('practiceRun', { key }),
+    `${t('seed')} ${game.seed}`,
+    `◆ ${data.shards.toLocaleString()}`,
+  ];
+  if (mode === 'practice') lines.push(t('practiceNote'));
+  return lines;
+}
+
+function buyUpgrade(id: UpgradeId, ev: MouseEvent): void {
+  if (!progress.buy(id)) return;
+  audio.levelUp();
+  buzz('success');
+  renderer.burstAtClient(ev.clientX, ev.clientY, BlockType.Prism);
+  renderer.burstAtClient(ev.clientX, ev.clientY, BlockType.Split);
+  screens.renderLab();
+  screens.renderTitle(titleView());
+}
+
+function claimChest(ev: MouseEvent): void {
+  const n = progress.claimChest();
+  screens.hideChest();
+  if (n > 0) {
+    audio.levelUp();
+    buzz('success');
+    renderer.burstAtClient(ev.clientX, ev.clientY, BlockType.Split);
+    screens.toast(t('earned', { n }));
+  }
+  screens.renderTitle(titleView());
+}
+
+function checkMissionsLive(): void {
+  const done = progress.checkMissions(game);
+  if (done.length === 0) return;
+  for (const i of done) {
+    const m = progress.missions[i]!;
+    screens.toast(`${t('missionDone', { n: m.reward })} — ${missionText(m)}`, 2400);
+    renderer.popup(WORLD_W / 2, 620, `✓ ${t('missions')} +${m.reward}`, LIVE.accent, 40, 1.4, true, POPUP_BANNER);
+  }
+  audio.levelUp();
+  buzz('success');
+  sidesDirty = true;
+}
 
 // ───────────────────────────── state transitions ─────────────────────────────
 
@@ -78,15 +176,16 @@ function goTitle(): void {
   audio.stopMusic();
   renderer.particles.clear();
   renderer.hideBlocks = false;
-  screens.showTitle(data.best, data.plays, data.totalDestroyed);
+  screens.showTitle(titleView());
 }
 
-function startRun(): void {
+function startRun(m: RunMode): void {
   audio.unlock();
   audio.click();
-  data.plays++;
-  save(data);
-  game.reset(makeSeed(new Date(), data.plays));
+  mode = m;
+  progress.beginRun(m);
+  game.configure(progress.optionsFor(m));
+  game.reset(progress.seedFor(m));
   renderer.particles.clear();
   renderer.hideBlocks = false;
   renderer.displayScore = 0;
@@ -95,11 +194,23 @@ function startRun(): void {
   slowmo = 0;
   aim.active = false;
   hud.best = data.best;
-  hud.hint = firstShot ? t('aimHint') : '';
+  hud.hint = firstShot ? t('aimHint') : m === 'daily' ? t('dailyRun', { key: progress.todayKey }) : m === 'practice' ? t('practiceNote') : '';
   state = 'play';
+  sidesDirty = true;
   screens.showGame();
   audio.setIntensity(1, 0);
   audio.startMusic();
+  if (m !== 'normal') screens.toast(m === 'daily' ? t('dailyRun', { key: progress.todayKey }) : t('practiceNote'));
+}
+
+/** Leaving mid-run (home / restart) still ends the run: progress + shards are booked. */
+function abandonRun(): void {
+  if (state === 'play' || state === 'paused' || state === 'revive' || state === 'dying') {
+    progress.finishRun(game, mode);
+    hud.best = data.best;
+  }
+  screens.showPause(false);
+  screens.showRevive(false);
 }
 
 function setPaused(p: boolean): void {
@@ -116,30 +227,64 @@ function setPaused(p: boolean): void {
   }
 }
 
+function startDying(): void {
+  state = 'dying';
+  dyingT = 0;
+  aim.active = false;
+  audio.gameOver();
+  audio.stopMusic();
+  buzz('heavy');
+  renderer.addTrauma(0.9);
+  renderer.flash(1);
+  renderer.shatterAll(game);
+}
+
+function answerRevive(yes: boolean): void {
+  if (state !== 'revive') return;
+  screens.showRevive(false);
+  if (yes && game.revive()) {
+    handleEvents();
+    state = 'play';
+    last = performance.now();
+    audio.startMusic();
+    return;
+  }
+  startDying();
+}
+
 function finishRun(): void {
   state = 'over';
-  const isBest = game.score > data.best;
-  if (isBest) data.best = game.score;
-  data.totalDestroyed += game.destroyed;
-  save(data);
+  const r = progress.finishRun(game, mode);
+  lastCard = r.card;
   hud.best = data.best;
-  if (isBest) buzz('success');
-  screens.showOver(game.score, data.best, isBest,
-    t('stats', { level: game.level, combo: game.maxCombo, blocks: game.destroyed }), () => audio.hit(12));
+  if (r.isBest) buzz('success');
+  const title = mode === 'daily' ? t('dailyRun', { key: r.dailyKey }) : mode === 'practice' ? t('practiceRun', { key: r.dailyKey }) : t('gameOver');
+  const note = mode === 'daily' ? t('dailyRecorded') : mode === 'practice' ? t('practiceNote') : '';
+  screens.showOver({
+    score: game.score, best: data.best, isBest: r.isBest, shards: r.shards, title, note,
+    stats: t('stats', { level: game.level, combo: game.maxCombo, blocks: game.destroyed }),
+  }, () => audio.hit(12));
+  for (const id of r.newThemes) screens.toast(t('unlocked', { name: t(`t_${id}` as StrKey) }), 2600);
+  if (!storageOk) screens.toast(t('storageOff'), 3000);
 }
 
 function applySettings(s: Settings): void {
+  const themeChanged = s.theme !== data.settings.theme;
   data.settings = s;
   audio.setMusic(s.music);
   audio.setSfx(s.sfx);
   setHaptics(s.haptics);
-  save(data);
+  if (themeChanged) renderer.setTheme(themeById(s.theme));
+  progress.persist();
 }
 
+/** Share chain: native share sheet → Web Share → clipboard → preview modal (always shows the card). */
 async function doShare(): Promise<void> {
   audio.click();
-  const r = await shareScore('PRISM RUSH', t('shareText', { score: game.score, level: game.level }));
-  if (r === 'copied') screens.toast(t('copied'));
+  const text = lastCard || t('shareText', { score: game.score, level: game.level });
+  const r = await shareText('PRISM RUSH', text);
+  if (r === 'shared') return;
+  screens.showShareCard(text, r === 'copied' ? t('copied') : t('copyFail'));
 }
 
 // ───────────────────────────── input ─────────────────────────────
@@ -225,6 +370,7 @@ function handleEvents(): void {
         renderer.burst(e.x, e.y, e.kind, 0.8 + combo * 0.06);
         renderer.addTrauma(0.1 + combo * 0.02);
         renderer.popup(e.x, e.y - 10, `+${e.v}`, TYPE_CSS[e.kind], 26, 0.6);
+        if (game.destroyed % 5 === 0) checkMissionsLive();
         if (hitstopCool <= 0) {
           hitstop = Math.max(hitstop, HITSTOP_MIN + ((combo - 1) / (COMBO_MAX - 1)) * (HITSTOP_MAX - HITSTOP_MIN));
           hitstopCool = HITSTOP_COOLDOWN;
@@ -236,9 +382,10 @@ function handleEvents(): void {
         if (e.v === 3 || e.v === 5 || e.v === 7 || e.v === COMBO_MAX) {
           renderer.punch();
           renderer.addTrauma(0.15);
-          renderer.popup(WORLD_W / 2, 300, `${t('combo')} ×${e.v}`, e.v >= 7 ? '#ff6bf0' : '#fff275', 54, 0.8, true);
+          renderer.popup(WORLD_W / 2, 300, COMBO_TXT[e.v] ?? '', e.v >= 7 ? '#ff6bf0' : '#fff275', 54, 0.8, true, POPUP_COMBO);
         }
         audio.setIntensity(game.level, e.v);
+        checkMissionsLive();
         break;
       case Ev.Explode:
         audio.destroy(true);
@@ -259,7 +406,7 @@ function handleEvents(): void {
       case Ev.RowClear:
         slowmo = SLOWMO_TIME;
         renderer.flash(0.6);
-        renderer.popup(WORLD_W / 2, e.y, `${t('rowClear')} +${e.v}`, '#ffffff', 40, 0.9, true);
+        renderer.popup(WORLD_W / 2, e.y, `${t('rowClear')} +${e.v}`, '#ffffff', 40, 0.9, true, POPUP_BANNER);
         buzz('medium');
         break;
       case Ev.BoardClear:
@@ -270,7 +417,7 @@ function handleEvents(): void {
       case Ev.LevelUp:
         audio.levelUp();
         renderer.levelPulse = 1;
-        renderer.popup(WORLD_W / 2, 420, t('levelUp', { level: e.v }), '#40ecff', 60, 1.2, true);
+        renderer.popup(WORLD_W / 2, 420, t('levelUp', { level: e.v }), LIVE.accent, 60, 1.2, true);
         audio.setIntensity(e.v, game.combo);
         break;
       case Ev.Descend:
@@ -284,17 +431,24 @@ function handleEvents(): void {
         break;
       case Ev.TurnEnd:
         audio.setIntensity(game.level, 0);
+        checkMissionsLive();
+        sidesDirty = true;
         break;
       case Ev.GameOver:
-        state = 'dying';
-        dyingT = 0;
-        aim.active = false;
-        audio.gameOver();
-        audio.stopMusic();
-        buzz('heavy');
-        renderer.addTrauma(0.9);
-        renderer.flash(1);
-        renderer.shatterAll(game);
+        if (game.revivesLeft > 0) {
+          state = 'revive';
+          aim.active = false;
+          audio.stopMusic();
+          buzz('heavy');
+          renderer.addTrauma(0.5);
+          screens.showRevive(true);
+        } else startDying();
+        break;
+      case Ev.Revive:
+        renderer.flash(0.8);
+        renderer.punch();
+        renderer.ring(e.x, e.y, 420, LIVE.accent, 0.6);
+        audio.levelUp();
         break;
     }
   }
@@ -313,6 +467,7 @@ if (debug) {
   (window as unknown as Record<string, unknown>).__prism = {
     game, renderer, get state() { return state; },
     fire: (dx: number, dy: number) => game.fire(dx, dy),
+    progress,
   };
 }
 
@@ -351,16 +506,31 @@ function frame(now: number): void {
     renderer.update(rawDt);
   }
 
-  const mode: Mode = state === 'title' || state === 'boot' ? 'title' : state === 'play' || state === 'paused' ? 'play' : 'over';
+  const rmode: Mode = state === 'title' || state === 'boot' ? 'title' : state === 'play' || state === 'paused' || state === 'revive' ? 'play' : 'over';
   const alpha = state === 'play' ? acc / PHYS_DT : 1;
-  renderer.draw(game, alpha, mode, aim, hud);
+  renderer.draw(game, alpha, rmode, aim, hud);
   audio.tick();
+
+  if (sidesDirty && (state === 'play' || state === 'paused')) {
+    sidesDirty = false;
+    screens.renderSides(missionViews(true), runLines());
+  }
+  if (state === 'title') {
+    countdownT -= rawDt;
+    if (countdownT <= 0) {
+      countdownT = 1;
+      screens.updateCountdown(formatCountdown(progress.countdownMs), data.daily.best);
+    }
+  }
 
   if (fpsEl) {
     fpsFrames++;
     fpsT += rawDt;
     if (fpsT >= 0.5) {
-      fpsEl.textContent = `${Math.round(fpsFrames / fpsT)} fps · ${renderer.particles.count}p · ${game.activeBallCount()}b`;
+      const u = data.upgrades;
+      fpsEl.textContent = `${Math.round(fpsFrames / fpsT)} fps · ${renderer.particles.count}p · ${game.activeBallCount()}b\n` +
+        `◆${data.shards} · seed ${game.seed} · ${mode}\n` +
+        `up b${u.startBalls} d${u.damage} c${u.comboWindow} s${u.specialRate} g${u.shardGain} r${u.revive} · rev ${game.revivesLeft}`;
       fpsFrames = 0;
       fpsT = 0;
     }
@@ -371,7 +541,8 @@ function frame(now: number): void {
 
 void initPlatform();
 hideNativeSplash();
-game.reset(makeSeed(new Date(), 0)); // populated board behind the title, never simulated
+game.reset(progress.todayKey); // populated board behind the title, never simulated
+const launch = progress.onLaunch();
 requestAnimationFrame((n) => {
   last = n;
   requestAnimationFrame(frame);
@@ -379,4 +550,9 @@ requestAnimationFrame((n) => {
 window.setTimeout(() => {
   screens.hideSplash();
   goTitle();
+  if (launch.streak === 'shielded') screens.toast(t('shieldUsed'), 2600);
+  else if (launch.streak === 'reset') screens.toast(t('streakReset'));
+  if (launch.chest > 0) screens.showChest(launch.chest, launch.chestDay);
 }, 900);
+
+const COMBO_TXT: string[] = Array.from({ length: COMBO_MAX + 1 }, (_, i) => `${t('combo')} ×${i}`);

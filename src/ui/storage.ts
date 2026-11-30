@@ -1,47 +1,32 @@
-export interface Settings {
-  music: boolean;
-  sfx: boolean;
-  haptics: boolean;
-}
+// localStorage I/O for the save. Schema + migration live in src/core/save.ts (pure, tested).
+import { migrate, SaveV2 } from '../core/save';
 
-export interface SaveData {
-  best: number;
-  totalDestroyed: number;
-  plays: number;
-  settings: Settings;
-}
+export type { SaveV2, Settings } from '../core/save';
 
-const KEY = 'prismrush.v1';
+const KEY_V2 = 'prismrush.v2';
+const KEY_V1 = 'prismrush.v1';
 
-const defaults = (): SaveData => ({
-  best: 0,
-  totalDestroyed: 0,
-  plays: 0,
-  settings: { music: true, sfx: true, haptics: true },
-});
+/** false once a write failed (private mode / quota): the game keeps running from memory. */
+export let storageOk = true;
 
-export function load(): SaveData {
-  const d = defaults();
+export function load(): SaveV2 {
   try {
-    const raw = localStorage.getItem(KEY);
-    if (!raw) return d;
-    const p = JSON.parse(raw) as Partial<SaveData>;
-    // field-by-field merge so a corrupt or older save never crashes boot
-    return {
-      best: Number.isFinite(p.best) ? Number(p.best) : 0,
-      totalDestroyed: Number.isFinite(p.totalDestroyed) ? Number(p.totalDestroyed) : 0,
-      plays: Number.isFinite(p.plays) ? Number(p.plays) : 0,
-      settings: { ...d.settings, ...(p.settings ?? {}) },
-    };
+    const v2 = localStorage.getItem(KEY_V2);
+    if (v2) return migrate(JSON.parse(v2));
+    const v1 = localStorage.getItem(KEY_V1);
+    // v1 → v2: keep best/plays/totalDestroyed/settings. The v1 key is left in place as a backup.
+    if (v1) return migrate(JSON.parse(v1));
   } catch {
-    return d;
+    /* corrupt JSON or storage blocked → fresh save */
   }
+  return migrate(null);
 }
 
-export function save(data: SaveData): void {
+export function save(data: SaveV2): void {
   try {
-    localStorage.setItem(KEY, JSON.stringify(data));
+    localStorage.setItem(KEY_V2, JSON.stringify(data));
+    storageOk = true;
   } catch {
-    /* storage full / private mode — progress is simply not persisted */
+    storageOk = false;
   }
 }

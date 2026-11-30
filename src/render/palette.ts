@@ -1,5 +1,9 @@
 import { BlockType } from '../core/types';
 
+import type { Theme } from './themes';
+
+/** live palette values — mutated by applyTheme(); read at draw/bake time */
+export const LIVE = { bg: '#070b1e', ball: '#9fe8ff', ballTemp: '#ffd2ff', accent: '#40ecff' };
 export const BG = '#070b1e';
 export const BG2 = '#0d1433';
 export const INK = '#eaf4ff';
@@ -27,6 +31,18 @@ export const TYPE_CSS: Record<BlockType, string> = {
   [BlockType.Split]: rgba(TYPE_RGB[BlockType.Split], 1),
   [BlockType.Prism]: rgba(TYPE_RGB[BlockType.Prism], 1),
 };
+
+export function applyTheme(t: Theme): void {
+  LIVE.bg = t.bg;
+  LIVE.ball = t.ball;
+  LIVE.ballTemp = t.ballTemp;
+  LIVE.accent = t.accent;
+  for (let k = 0; k <= BlockType.Prism; k++) {
+    const rgb = t.blocks[k as BlockType];
+    TYPE_RGB[k as BlockType] = rgb;
+    TYPE_CSS[k as BlockType] = rgba(rgb, 1);
+  }
+}
 
 /** rainbow used for prism shards / rays */
 export const SPECTRUM = ['#ff4f7b', '#ffb347', '#fff275', '#6dff9e', '#4fd8ff', '#8a7dff', '#ff6bf0'];

@@ -35,9 +35,12 @@ import {
   WORLD_W,
 } from './constants';
 import { generateRow, levelParams } from './generator';
+import { CellLog } from './daily';
+import { GameOptions, NEUTRAL_OPTIONS, damageBonus } from './meta';
 import { Ball, Block, BlockType, Ev, GameEvent, Phase } from './types';
 
 const TRAIL = 8;
+const LOG_ROWS = 1024; // row log ring (share card uses the last 12)
 const EVENT_CAP = 1024;
 const DEG = Math.PI / 180;
 const SPLIT_COS = Math.cos(PRISM_SPLIT_DEG * DEG);
@@ -92,19 +95,33 @@ export class Game {
   private fuses = 0;
   private readonly rowBuf = new Int8Array(COLS);
   private readonly hpBuf = new Uint8Array(COLS);
-  private nextRowId = 1;
+  private readonly rowLog = new Uint8Array(LOG_ROWS * COLS);
+  readonly opts: GameOptions = { ...NEUTRAL_OPTIONS };
 
-  constructor() {
+  // run stats (missions / share card)
+  prismsDestroyed = 0;
+  bombsDestroyed = 0;
+  maxOwnedBalls = 1;
+  revivesLeft = 0;
+  revived = 0;
+
+  constructor(opts: Partial<GameOptions> = {}) {
+    this.configure(opts);
     for (let i = 0; i < GRID_ROWS * COLS; i++) {
       this.grid.push({ alive: false, type: BlockType.Normal, hp: 0, maxHp: 0, flash: 0, rowId: 0, fuse: -1 });
     }
     for (let i = 0; i < MAX_ACTIVE_BALLS; i++) {
       this.balls.push({
         active: false, x: 0, y: 0, px: 0, py: 0, vx: 0, vy: 0, temp: false,
-        trail: new Float32Array(TRAIL * 2), trailHead: 0, trailLen: 0,
+        trail: new Float32Array(TRAIL * 2), trailHead: 0, trailLen: 0, dmgAcc: 0,
       });
     }
     for (let i = 0; i < EVENT_CAP; i++) this.events.push({ type: Ev.Fire, x: 0, y: 0, v: 0, kind: BlockType.Normal });
+  }
+
+  /** Upgrade effects (from the Lab) for subsequent resets. Missing fields → neutral. */
+  configure(opts: Partial<GameOptions>): void {
+    Object.assign(this.opts, NEUTRAL_OPTIONS, opts);
   }
 
   reset(seed: string): void {
@@ -115,7 +132,13 @@ export class Game {
     this.score = 0;
     this.level = 1;
     this.rowsCleared = 0;
-    this.ownedBalls = 1;
+    this.ownedBalls = Math.max(1, Math.min(MAX_OWNED_BALLS, this.opts.startBalls));
+    this.maxOwnedBalls = this.ownedBalls;
+    this.revivesLeft = this.opts.revives;
+    this.revived = 0;
+    this.prismsDestroyed = 0;
+    this.bombsDestroyed = 0;
+    this.rowLog.fill(0);
     this.destroyed = 0;
     this.turn = 0;
     this.rowsSpawned = 0;
@@ -264,6 +287,7 @@ export class Game {
       b.temp = temp;
       b.trailHead = 0;
       b.trailLen = 0;
+      b.dmgAcc = 0;
       return b;
     }
     return null;
@@ -364,7 +388,12 @@ export class Game {
         this.emit(Ev.PrismSplit, ball.x, ball.y, 0);
       }
     }
-    this.damage(row, col, 1, ball.x, ball.y);
+    let dmg = 1;
+    if (this.opts.damageTiers > 0) {
+      ball.dmgAcc += damageBonus(this.opts.damageTiers, this.level);
+      if (ball.dmgAcc >= 1) { const extra = Math.floor(ball.dmgAcc); dmg += extra; ball.dmgAcc -= extra; }
+    }
+    this.damage(row, col, dmg, ball.x, ball.y);
   }
 
   /** Prevent near-horizontal trajectories that would ping-pong between the side walls forever. */
@@ -398,12 +427,18 @@ export class Game {
     }
     this.destroyed++;
     this.destroyedThisTurn++;
+    if (blk.type === BlockType.Prism) this.prismsDestroyed++;
+    else if (blk.type === BlockType.Bomb) this.bombsDestroyed++;
+    {
+      const li = (blk.rowId % LOG_ROWS) * COLS + col;
+      this.rowLog[li] = blk.type === BlockType.Normal || blk.type === BlockType.Tough ? CellLog.Broken : CellLog.BrokenSpecial;
+    }
     const cx = col * CELL + CELL / 2;
     const cy = BOARD_Y + row * CELL + CELL / 2;
 
     if (this.comboTimer > 0) this.combo = Math.min(COMBO_MAX, this.combo + 1);
     else this.combo = 1;
-    this.comboTimer = COMBO_WINDOW;
+    this.comboTimer = COMBO_WINDOW + this.opts.comboWindowBonus;
     if (this.combo > this.maxCombo) this.maxCombo = this.combo;
     const pts = blk.maxHp * POINTS_PER_HP * this.combo;
     this.score += pts;
@@ -471,6 +506,7 @@ export class Game {
     if (this.pendingSplitGain > 0) {
       this.ownedBalls = Math.min(MAX_OWNED_BALLS, this.ownedBalls + this.pendingSplitGain);
       this.pendingSplitGain = 0;
+      if (this.ownedBalls > this.maxOwnedBalls) this.maxOwnedBalls = this.ownedBalls;
     }
     this.combo = 0;
     this.comboTimer = 0;
@@ -503,14 +539,15 @@ export class Game {
         dst.flash = 0; dst.rowId = src.rowId; dst.fuse = -1;
       }
     }
-    generateRow(this.seed, this.rowsSpawned++, this.level, this.rowBuf, this.hpBuf);
-    const id = this.nextRowId++;
+    const id = this.rowsSpawned++;
+    generateRow(this.seed, id, this.level, this.rowBuf, this.hpBuf, this.opts.specialBonus);
     for (let c = 0; c < COLS; c++) {
       const b = this.cell(0, c);
       const t = this.rowBuf[c]!;
       b.flash = 0;
       b.fuse = -1;
       b.rowId = id;
+      this.rowLog[(id % LOG_ROWS) * COLS + c] = t < 0 ? CellLog.Empty : CellLog.Alive;
       if (t < 0) { b.alive = false; b.hp = 0; continue; }
       b.alive = true;
       b.type = t as BlockType;
@@ -520,6 +557,38 @@ export class Game {
       this.descendT = 1;
       this.emit(Ev.Descend, WORLD_W / 2, BOARD_Y, 0);
     }
+  }
+
+  /**
+   * Lab "revive": once per run, after game over, wipe the bottom three rows (the ones at/near the
+   * danger line) and hand control back. Returns false if no revive is left or the run isn't over.
+   */
+  revive(): boolean {
+    if (this.phase !== Phase.Over || this.revivesLeft <= 0) return false;
+    this.revivesLeft--;
+    this.revived++;
+    for (let r = SAFE_ROWS - 3; r < GRID_ROWS; r++) {
+      for (let c = 0; c < COLS; c++) {
+        const b = this.cell(r, c);
+        if (b.alive) { b.alive = false; b.hp = 0; b.fuse = -1; }
+      }
+    }
+    this.phase = Phase.Aim;
+    this.pressure = levelParams(this.level).pressure;
+    this.emit(Ev.Revive, WORLD_W / 2, BOARD_Y + (SAFE_ROWS - 2) * CELL, 0);
+    return true;
+  }
+
+  /** Cell states of the last `max` spawned rows, oldest first (allocates — call at run end only). */
+  rowHistory(max = 12): number[][] {
+    const out: number[][] = [];
+    const from = Math.max(0, this.rowsSpawned - Math.min(max, LOG_ROWS));
+    for (let r = from; r < this.rowsSpawned; r++) {
+      const row: number[] = [];
+      for (let c = 0; c < COLS; c++) row.push(this.rowLog[(r % LOG_ROWS) * COLS + c]!);
+      out.push(row);
+    }
+    return out;
   }
 
   private emit(type: Ev, x: number, y: number, v: number, kind: BlockType = BlockType.Normal): void {

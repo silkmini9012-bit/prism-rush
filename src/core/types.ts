@@ -41,6 +41,8 @@ export interface Ball {
   trail: Float32Array;
   trailHead: number;
   trailLen: number;
+  /** fractional bonus damage carried between hits (Lab damage upgrade) */
+  dmgAcc: number;
 }
 
 export const enum Phase {
@@ -66,6 +68,7 @@ export const enum Ev {
   TurnEnd = 14,
   BoardClear = 15,
   FastForward = 16,
+  Revive = 17,
 }
 
 /** Reused event record. `type` decides which fields matter. */
