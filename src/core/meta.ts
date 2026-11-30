@@ -9,12 +9,13 @@ export interface UpgradeDef {
 }
 
 export const UPGRADES: readonly UpgradeDef[] = [
-  { id: 'startBalls', costs: [120, 400, 1200] },
-  { id: 'damage', costs: [250, 700, 1800, 4000] },
-  { id: 'comboWindow', costs: [150, 450, 1100] },
-  { id: 'specialRate', costs: [200, 600, 1500] },
-  { id: 'shardGain', costs: [180, 500, 1200, 2600] },
-  { id: 'revive', costs: [5000] },
+  // v1.1.1 economy (tools/career.ts): first buy on run 3–5, everything maxed in ~40–60 runs
+  { id: 'startBalls', costs: [180, 250, 380] },
+  { id: 'damage', costs: [220, 280, 380, 480] },
+  { id: 'comboWindow', costs: [160, 230, 340] },
+  { id: 'specialRate', costs: [200, 260, 360] },
+  { id: 'shardGain', costs: [170, 240, 340, 460] },
+  { id: 'revive', costs: [650] },
 ];
 
 export type UpgradeLevels = Record<UpgradeId, number>;
@@ -94,9 +95,17 @@ export function damageBonus(tiers: number, gameLevel: number): number {
   return d;
 }
 
-/** SHARD reward for a finished run: floor(score/40) + rowsCleared·3 + level·5, × (1 + 8%·shardGain). */
+/**
+ * SHARD reward for a finished run (v1.1.1): √score·K + rows·R + level·L, × (1 + 8%·shardGain).
+ * v1.1.0 used floor(score/40)+rows·3+lv·5 → bot earned ~800–2300/run and maxed the Lab in ~6 runs,
+ * because score grows super-linearly with level (hp tiers × combo). √ compresses that growth.
+ */
+export const SHARD_SCORE_K = 0.2;
+export const SHARD_ROW = 0.3;
+export const SHARD_LEVEL = 1;
+
 export function shardsForRun(score: number, rowsCleared: number, level: number, shardGainLv = 0): number {
-  const base = Math.floor(score / 40) + rowsCleared * 3 + level * 5;
+  const base = Math.sqrt(Math.max(0, score)) * SHARD_SCORE_K + rowsCleared * SHARD_ROW + level * SHARD_LEVEL;
   return Math.floor(base * (1 + SHARD_GAIN_STEP * shardGainLv));
 }
 

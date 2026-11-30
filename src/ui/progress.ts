@@ -1,7 +1,7 @@
 // Meta-progression controller: owns the save, applies the pure rules from src/core.
 import {
-  buildShareCard, dailyReward, liveProgress, Mission, missionsFor, msUntilNextUtcDay, RunStats, shieldAvailable,
-  utcDateKey, utcDay, visit, VisitResult,
+  buildShareCard, dailyReward, deviceTz, liveProgress, localDateKey, localDay, Mission, missionsFor, msUntilNextLocalDay,
+  RunStats, shieldAvailable, visit, VisitResult,
 } from '../core/daily';
 import type { Game } from '../core/game';
 import {
@@ -45,16 +45,24 @@ export class Progress {
     save(this.data);
   }
 
+  /** local calendar day; tz is read per call so travelling / DST is picked up */
+  private day(): number {
+    const n = this.now();
+    return localDay(n, deviceTz(n));
+  }
+
   get todayKey(): string {
-    return utcDateKey(this.now());
+    const n = this.now();
+    return localDateKey(n, deviceTz(n));
   }
 
   get countdownMs(): number {
-    return msUntilNextUtcDay(this.now());
+    const n = this.now();
+    return msUntilNextLocalDay(n, deviceTz(n));
   }
 
   get shieldReady(): boolean {
-    return shieldAvailable(this.data.streak, utcDay(this.now()));
+    return shieldAvailable(this.data.streak, this.day());
   }
 
   todayRecord(): DailyRecord | null {
@@ -69,7 +77,7 @@ export class Progress {
 
   /** First thing on boot: register the visit (streak) and report the pending chest. */
   onLaunch(): LaunchInfo {
-    const day = utcDay(this.now());
+    const day = this.day();
     const r = visit(this.data.streak, day);
     this.data.streak = r.state;
     this.syncMissions();
@@ -79,7 +87,7 @@ export class Progress {
   }
 
   claimChest(): number {
-    const day = utcDay(this.now());
+    const day = this.day();
     if (this.data.rewardDay === day) return 0;
     const n = dailyReward(this.data.streak.current);
     this.data.rewardDay = day;
@@ -153,7 +161,7 @@ export class Progress {
     r.maxCombo = g.maxCombo;
     r.prisms = g.prismsDestroyed;
     r.rows = g.rowsCleared;
-    r.maxBalls = Math.max(g.maxOwnedBalls, g.ownedBalls);
+    r.maxBalls = g.ballsHeldForMissions();
     r.blocks = g.destroyed;
     r.level = g.level;
     r.bombs = g.bombsDestroyed;

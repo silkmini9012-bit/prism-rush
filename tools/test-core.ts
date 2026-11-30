@@ -3,13 +3,14 @@ import { Game } from '../src/core/game';
 import { COLS, GRID_ROWS, LAUNCH_X, LAUNCH_Y, BOARD_Y, CELL } from '../src/core/constants';
 import { BlockType, Ev, Phase } from '../src/core/types';
 import {
-  buy, canBuy, damageBonus, emptyLevels, gameOptionsFrom, isThemeUnlocked, nextCost, shardsForRun, totalPurchases,
+  buy, canBuy, damageBonus, emptyLevels, gameOptionsFrom, isThemeUnlocked, nextCost, shardsForRun, totalPurchases, UPGRADES,
 } from '../src/core/meta';
 import {
-  buildShareCard, dailyReward, formatCountdown, liveProgress, missionsFor, msUntilNextUtcDay, newStreak,
-  shieldAvailable, utcDateKey, utcDay, visit, weekIndex,
+  buildShareCard, dailyReward, formatCountdown, liveProgress, localDateKey, localDay, missionsFor, msUntilNextLocalDay,
+  newStreak, shieldAvailable, visit, weekIndex,
 } from '../src/core/daily';
 import { defaultSave, migrate } from '../src/core/save';
+import { generateRow } from '../src/core/generator';
 
 let passed = 0;
 function check(name: string, cond: boolean, info = ''): void {
@@ -127,15 +128,15 @@ const alive = (g: Game) => g.grid.filter((b) => b.alive).length;
 // ───────────── stage 2: meta ─────────────
 {
   const L = emptyLevels();
-  check('meta: first startBalls costs 120', nextCost(L, 'startBalls') === 120);
-  check('meta: cannot buy without shards', !canBuy(L, 119, 'startBalls') && buy(L, 119, 'startBalls') === null);
+  check('meta: first startBalls costs 180', nextCost(L, 'startBalls') === 180);
+  check('meta: cannot buy without shards', !canBuy(L, 179, 'startBalls') && buy(L, 179, 'startBalls') === null);
   const b = buy(L, 500, 'startBalls')!;
-  check('meta: buy deducts cost and raises level (pure)', b.shards === 380 && b.levels.startBalls === 1 && L.startBalls === 0);
+  check('meta: buy deducts cost and raises level (pure)', b.shards === 320 && b.levels.startBalls === 1 && L.startBalls === 0);
   const maxed = { ...L, revive: 1 };
   check('meta: maxed upgrade has no next cost', nextCost(maxed, 'revive') === null && buy(maxed, 1e9, 'revive') === null);
-  check('meta: damage cost ladder 250/700/1800/4000', [0, 1, 2, 3].map((i) => nextCost({ ...L, damage: i }, 'damage')).join() === '250,700,1800,4000');
-  check('meta: shard formula floor(s/40)+rows*3+lv*5', shardsForRun(1000, 4, 3) === 25 + 12 + 15);
-  check('meta: shardGain +8% per level (floored)', shardsForRun(1000, 4, 3, 4) === Math.floor(52 * 1.32));
+  check('meta: damage cost ladder 220/280/380/480', [0, 1, 2, 3].map((i) => nextCost({ ...L, damage: i }, 'damage')).join() === '220,280,380,480');
+  check('meta: shard formula √score·0.2 + rows·0.3 + lv', shardsForRun(10000, 10, 5) === 20 + 3 + 5 && shardsForRun(0, 0, 1) === 1);
+  check('meta: shardGain +8% per level (floored)', shardsForRun(10000, 10, 5, 4) === Math.floor(28 * 1.32));
   const o = gameOptionsFrom({ ...L, startBalls: 3, comboWindow: 2, revive: 1, damage: 2, specialRate: 1 });
   check('meta: options map from levels', o.startBalls === 4 && Math.abs(o.comboWindowBonus - 0.16) < 1e-9 && o.revives === 1 && o.damageTiers === 2);
   check('meta: damage bonus only after thresholds (lv2, lv6)', damageBonus(2, 1) === 0 && damageBonus(2, 2) === 0.25 && damageBonus(2, 9) === 0.5 && damageBonus(1, 9) === 0.25);
@@ -180,9 +181,9 @@ const alive = (g: Game) => g.grid.filter((b) => b.alive).length;
 // ───────────── stage 2: daily / streak / missions ─────────────
 {
   const t = Date.UTC(2026, 10, 30, 23, 59, 30);
-  check('daily: UTC date key', utcDateKey(t) === '20261130' && utcDateKey(t + 60_000) === '20261201');
-  check('daily: countdown to next UTC day', msUntilNextUtcDay(t) === 30_000 && formatCountdown(3_723_000) === '01:02:03');
-  const d0 = utcDay(t);
+  check('daily: date key at tz 0', localDateKey(t) === '20261130' && localDateKey(t + 60_000) === '20261201');
+  check('daily: countdown to next day at tz 0', msUntilNextLocalDay(t) === 30_000 && formatCountdown(3_723_000) === '01:02:03');
+  const d0 = localDay(t);
   let s = newStreak();
   let r = visit(s, d0); s = r.state;
   check('streak: first visit = 1', r.result === 'first' && s.current === 1);
@@ -217,5 +218,81 @@ const alive = (g: Game) => g.grid.filter((b) => b.alive).length;
   check('save: clamps invalid values, drops bad keys', bad.shards === 0 && bad.upgrades.damage === 4 && bad.upgrades.startBalls === 0 && bad.settings.theme === 'neon' && Object.keys(bad.daily.records).join() === '20261130');
   const round = migrate(JSON.parse(JSON.stringify(m)));
   check('save: v2 round-trips', JSON.stringify(round) === JSON.stringify(m));
+}
+// ───────────── v1.1.1 ─────────────
+{
+  // P0-1/2: dense hp1 opening, first shot always breaks something
+  let minFill = 1, maxFill = 0, toughSeen = false, hpOver1 = false, whiffs = 0, shots = 0;
+  for (let s = 0; s < 200; s++) {
+    const g = new Game();
+    g.reset(`2026113${s % 10}-${s}`);
+    for (let r = 0; r < 3; r++) {
+      let n = 0;
+      for (let c = 0; c < COLS; c++) {
+        const b = g.cell(r, c);
+        if (!b.alive) continue;
+        n++;
+        if (b.type === BlockType.Tough) toughSeen = true;
+        if (b.maxHp > 1) hpOver1 = true;
+      }
+      minFill = Math.min(minFill, n / COLS); maxFill = Math.max(maxFill, n / COLS);
+    }
+    // every first-shot angle from 15° to 165° breaks ≥1 block
+    for (let deg = 15; deg <= 165; deg += 5) {
+      const h = new Game();
+      h.reset(`2026113${s % 10}-${s}`);
+      h.fire(Math.cos((deg * Math.PI) / 180), -Math.sin((deg * Math.PI) / 180));
+      runTurn(h);
+      shots++;
+      if (h.destroyed === 0) whiffs++;
+    }
+  }
+  check('v1.1.1: opening rows are 70–86% full', minFill >= 0.7 && maxFill <= 6 / 7 + 1e-9, `min=${minFill} max=${maxFill}`);
+  check('v1.1.1: LV1 opening has no TOUGH / hp>1', !toughSeen && !hpOver1);
+  check('v1.1.1: first shot breaks ≥1 block at every angle (200 seeds × 31 angles)', whiffs === 0, `${whiffs}/${shots} whiffs`);
+  // LV2 rows hp1 only, LV3 introduces hp>1
+  const out = new Int8Array(COLS), hp = new Uint8Array(COLS);
+  let lv2Max = 0, lv3Max = 0, lv2Tough = false;
+  for (let r = 10; r < 400; r++) {
+    generateRow('x', r, 2, out, hp);
+    for (let c = 0; c < COLS; c++) if (out[c]! >= 0) { lv2Max = Math.max(lv2Max, hp[c]!); if (out[c] === BlockType.Tough) lv2Tough = true; }
+    generateRow('x', r, 3, out, hp);
+    for (let c = 0; c < COLS; c++) if (out[c]! >= 0) lv3Max = Math.max(lv3Max, hp[c]!);
+  }
+  check('v1.1.1: LV2 rows are hp1-only, hp>1 starts at LV3', lv2Max === 1 && !lv2Tough && lv3Max > 1, `lv2=${lv2Max} lv3=${lv3Max}`);
+  // P0-5: "collect N balls" starts at 0 and is judged by max held
+  const p0 = { maxCombo: 0, prisms: 0, rows: 0, maxBalls: 0, blocks: 0, level: 1, bombs: 0, score: 0 };
+  check('v1.1.1: ballsRun mission starts at 0', liveProgress({ kind: 'ballsRun', target: 15, reward: 1 }, 0, p0) === 0);
+  const g = new Game();
+  g.reset('balls');
+  check('v1.1.1: Game reports 0 held balls before the first turn', g.ballsHeldForMissions() === 0);
+  for (const b of g.grid) b.alive = false;
+  put(g, 6, 3, BlockType.Split); put(g, 0, 0, BlockType.Normal);
+  g.fire(0, -1); runTurn(g);
+  check('v1.1.1: …and the max held after turns', g.ballsHeldForMissions() === 2);
+  // P1-6: economy
+  const total = UPGRADES.reduce((n, u) => n + u.costs.reduce((a, b2) => a + b2, 0), 0);
+  check('v1.1.1: cheapest upgrade needs ≥3 typical first runs (~54 each)', Math.min(...UPGRADES.map((u) => u.costs[0]!)) > 2 * 54);
+  check('v1.1.1: typical first-run reward is 30–80 shards', shardsForRun(37000, 35, 8) >= 30 && shardsForRun(37000, 35, 8) <= 80);
+  check('v1.1.1: whole Lab costs 5k–6k (≈55 runs at ~90/run)', total >= 5000 && total <= 6000, String(total));
+  // P1-7: local midnight (KST = +540)
+  const kst8am = Date.UTC(2026, 10, 30, 23, 0); // 2026-12-01 08:00 KST
+  check('v1.1.1: KST 08:00 Dec 1 is already Dec 1 (local, not UTC)', localDateKey(kst8am, 540) === '20261201' && localDateKey(kst8am, 0) === '20261130');
+  check('v1.1.1: countdown targets local midnight', msUntilNextLocalDay(kst8am, 540) === 16 * 3600_000);
+  const kstLate = Date.UTC(2026, 10, 30, 14, 59); // 23:59 KST Nov 30
+  check('v1.1.1: 23:59 → 00:01 KST is a new local day (streak +1)', localDay(kstLate + 120_000, 540) === localDay(kstLate, 540) + 1 && localDay(kstLate + 120_000, 0) === localDay(kstLate, 0));
+  check('v1.1.1: US Pacific (-480) day differs from KST at the same instant', localDateKey(kst8am, -480) === '20261130');
+}
+// P2-9: trail covers ~0.4s of flight
+{
+  const g = fresh();
+  put(g, 0, 0, BlockType.Normal);
+  g.fire(0.05, -1);
+  for (let i = 0; i < 54; i++) g.step(); // 0.45s, straight up the middle, no bounce yet
+  const b = g.balls.find((x) => x.active)!;
+  const n = b.trailLen;
+  const oi = ((b.trailHead - n + 32) % 16) * 2;
+  const span = Math.hypot(b.x - b.trail[oi]!, b.y - b.trail[oi + 1]!) / 1500;
+  check('P2-9 trail spans ≥0.37s of flight (16 samples × 25ms)', n === 16 && span >= 0.37, `n=${n} span=${span.toFixed(3)}s`);
 }
 console.log(`\n${passed} checks passed`);

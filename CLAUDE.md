@@ -17,6 +17,7 @@
 ## Stage 2 additions
 - Meta rules (`src/core/meta.ts`, `daily.ts`, `save.ts`) are pure and unit-tested — keep them free of DOM/time globals; pass `now`/day in.
 - Upgrade effects reach the sim only through `GameOptions` (`new Game(opts)` / `game.configure(opts)`). Daily + practice runs use `NEUTRAL_OPTIONS`.
-- One "day" = one UTC day everywhere (challenge seed, streak, chest, missions, countdown).
+- One "day" = the device's LOCAL calendar day everywhere (challenge seed, streak, chest, missions, countdown); pass `tz` (minutes east of UTC) into `src/core/daily.ts`.
+- Economy changes → run `npm run career` (target: first buy run 3–5, Lab maxed run 40–60) and `npm run sim -- 200` (median run 3–4 min).
 - Save changes → bump the schema in `save.ts` with a migration + test; never break `prismrush.v1`/`v2` loading.
 - Run `npm run e2e` (with `npm run preview` up) after UI-flow changes.

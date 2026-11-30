@@ -284,6 +284,36 @@ export class Audio {
     }
   }
 
+  private lastRefract = 0;
+
+  /** P2-11 prism split: glassy FM "ting" with a falling spectral shimmer; one per split moment. */
+  refract(): void {
+    if (!this.ok()) return;
+    const ctx = this.ctx!, t = ctx.currentTime;
+    if (t - this.lastRefract < 0.09) return;
+    this.lastRefract = t;
+    const car = ctx.createOscillator();
+    const mod = ctx.createOscillator();
+    const modGain = ctx.createGain();
+    const gnode = ctx.createGain();
+    car.type = 'sine';
+    mod.type = 'sine';
+    car.frequency.setValueAtTime(midiHz(91), t);
+    car.frequency.exponentialRampToValueAtTime(midiHz(84), t + 0.25);
+    mod.frequency.value = midiHz(91) * 3.5; // inharmonic ratio = glass
+    modGain.gain.setValueAtTime(900, t);
+    modGain.gain.exponentialRampToValueAtTime(1, t + 0.3);
+    gnode.gain.setValueAtTime(0.0001, t);
+    gnode.gain.linearRampToValueAtTime(0.11, t + 0.004);
+    gnode.gain.exponentialRampToValueAtTime(0.0001, t + 0.35);
+    mod.connect(modGain).connect(car.frequency);
+    car.connect(gnode).connect(this.sfx);
+    car.start(t);
+    mod.start(t);
+    car.stop(t + 0.37);
+    mod.stop(t + 0.37);
+  }
+
   levelUp(): void {
     if (!this.ok()) return;
     const ctx = this.ctx!, t = ctx.currentTime;

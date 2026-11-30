@@ -48,3 +48,7 @@ export const DESCEND_TIME = 0.22;
 // Turn length safety: long rallies speed up, then auto-recall so a stuck ball never soft-locks.
 export const FAST_FORWARD_AFTER = 9;
 export const RECALL_AFTER = 24;
+
+/** Ball trail: TRAIL_LEN samples taken every TRAIL_EVERY ticks (+ one at every bounce) ≈ 0.4s of path. */
+export const TRAIL_LEN = 16;
+export const TRAIL_EVERY = 3;
