@@ -42,6 +42,13 @@ All notable changes to PRISM RUSH. Versions follow `package.json` (Android `vers
 - Save schema **v5** (`prismrush.v5`): `settings.ballSkin`, `skins` (bought), `records.splits`.
   v1–v4 still load. The skin choice stays on the device.
 
+### Final polish (stage 5C, UI/text only)
+- The "Drag to aim · release to fire" hint moved off the board into the launcher strip, and retires
+  for good after the first 3 turns (saved once).
+- Gimmick tips: up to 2 lines in a 64-unit HUD strip, one font step smaller if needed — the full
+  text shows on 360 px screens (no "…").
+- Boss HUD bar shows "hp / max" on its right; it holds "0 / max" briefly when the core breaks.
+
 ### Release
 - Version 1.4.0, store copy + two new store screenshots (fever, boss core), privacy/terms list the
   new on-device data.

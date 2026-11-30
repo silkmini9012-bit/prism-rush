@@ -869,11 +869,14 @@ export class Screens {
     this.toast(msg, ms);
     this.toastEl.classList.add('tip');
     this.toastEl.dataset.testid = 'tip';
+    // two lines max in the HUD strip; if it still overflows, one font step down (full text, no "…")
+    const e = this.toastEl;
+    if (e.scrollHeight > e.clientHeight + 1) e.classList.add('tip-sm');
   }
 
   toast(msg: string, ms = 1800): void {
     this.toastEl.textContent = msg;
-    this.toastEl.classList.remove('tip');
+    this.toastEl.classList.remove('tip', 'tip-sm');
     delete this.toastEl.dataset.testid;
     this.toastEl.classList.remove('hidden');
     window.clearTimeout(this.toastTimer);

@@ -8,6 +8,9 @@ const DOCS = process.env.DOCS_OUT || ''; // set to docs/ to refresh the committe
 const URL = process.env.E2E_URL || 'http://localhost:4173/?debug=1';
 fs.mkdirSync(OUT, { recursive: true });
 
+// all one-time tip texts (en + ko) from the i18n source, for the narrow-screen fit check
+const I18N = fs.readFileSync(require('node:path').join(__dirname, '..', 'src', 'ui', 'i18n.ts'), 'utf8');
+const TIPS = [...I18N.matchAll(/^\s*tip(?:Fever|Mirror|Shield|Boss): '([^']+)'/gm)].map((m) => m[1]);
 let failures = 0;
 const ok = (name, cond, info = '') => { console.log(`${cond ? '✓' : '✗'} ${name}${cond ? '' : ' ' + info}`); if (!cond) failures++; };
 
@@ -614,8 +617,8 @@ async function forceGameOver(page) {
     const fx2 = await p.evaluate(() => ({ b: window.__fx.banner, w: window.__fx.white, c: window.__fx.chips }));
     ok('S5B fever: banner 0.8 s and large (≥ 60), 1-frame white flash, centre-top chip drawn', fx2.b && fx2.b[2] === 0.8 && fx2.b[1] >= 60 && fx2.w === true && fx2.c > 5, JSON.stringify(fx2));
     const tip = (await p.locator('[data-testid=tip]').textContent()) || '';
-    const tipBox = await p.evaluate(() => { const r = document.querySelector('[data-testid=tip]').getBoundingClientRect(); const R = window.__prism.renderer, o = { x: 0, y: 0 }; R.toClient(0, 0, o); const top = o.y; R.toClient(0, 42, o); return { top: r.top, bottom: r.bottom, band: top, bandEnd: o.y }; });
-    ok('S5B tips: in the HUD top strip above the score (world y 0–42), never over the board or the drag area', tipBox.top >= tipBox.band - 1 && tipBox.bottom <= tipBox.bandEnd + 1, JSON.stringify(tipBox));
+    const tipBox = await p.evaluate(() => { const r = document.querySelector('[data-testid=tip]').getBoundingClientRect(); const R = window.__prism.renderer, o = { x: 0, y: 0 }; R.toClient(0, 0, o); const top = o.y; R.toClient(0, 64, o); return { top: r.top, bottom: r.bottom, band: top, bandEnd: o.y }; });
+    ok('S5B tips: in the HUD top strip (world y 0–64), never over the board or the drag area', tipBox.top >= tipBox.band - 1 && tipBox.bottom <= tipBox.bandEnd + 1, JSON.stringify(tipBox));
     ok('S5 fever: first overdrive shows the one-line tip, saved once', /OVERDRIVE/.test(tip) && (await p.evaluate(() => JSON.parse(localStorage.getItem('prismrush.v5')).tips.includes('fever'))), tip);
     await p.waitForFunction(() => window.__prism.game.canFire(), null, { timeout: 40000 });
     ok('S5B fever: survives the end of the volley (combo reset) — clock keeps running', await p.evaluate(() => window.__prism.game.fever || window.__prism.game.feverAge >= 5.9));
@@ -810,6 +813,17 @@ async function forceGameOver(page) {
     const bs = await p.evaluate(() => { const g = window.__prism.game; return { hp: g.bossHp, max: g.bossMaxHp, row: g.bossRow, cells: g.grid.filter((b) => b.alive && b.type === 7).length, bar: window.__bb, tip: window.__prism.progress.data.tips.includes('boss') }; });
     ok('S5B boss: 2×2 CORE on the board (hp 8), HUD boss bar drawn, one-time tip', bs.cells === 4 && bs.hp === 8 && bs.max === 8 && bs.bar > 3 && bs.tip, JSON.stringify(bs));
     await p.screenshot({ path: `${OUT}/s5b-boss.png` });
+    // 5C: "hp / max" right of the boss bar
+    await p.evaluate(() => {
+      const c = window.__prism.renderer.ctx; window.__bt = []; const ft = c.fillText.bind(c);
+      c.fillText = (txt, ...a) => { if (/^\d+ \/ \d+$/.test(txt)) { window.__bt.push([performance.now(), txt]); if (window.__bt.length > 400) window.__bt.shift(); } return ft(txt, ...a); };
+    });
+    await p.waitForTimeout(150);
+    const bn0 = await p.evaluate(() => window.__bt.length ? window.__bt[window.__bt.length - 1][1] : '');
+    await p.evaluate(() => { const g = window.__prism.game; g.damage(g.bossRow, 2, 3, 300, 400); });
+    await p.waitForTimeout(150);
+    const bn1 = await p.evaluate(() => window.__bt[window.__bt.length - 1][1]);
+    ok('S5C boss bar: remaining / max shown right of the bar ("8 / 8" → "5 / 8")', bn0 === '8 / 8' && bn1 === '5 / 8', JSON.stringify([bn0, bn1]));
     const row0 = bs.row;
     await p.evaluate(() => { const g = window.__prism.game; g.pressure = 3; g.ownedBalls = 1; });
     await drag(p, 195, 700, 40, 640);
@@ -825,11 +839,35 @@ async function forceGameOver(page) {
       await new Promise((r) => setTimeout(r, 200));
       return { active: g.bossActive, downed: g.bossesDowned, shards: g.bossShards, bonus, lv: g.level, stinger: a.bossDowns - d0, flash, rings };
     });
+    const bnBreak = await p.evaluate(() => window.__bt.filter((x) => x[1] === '0 / 5' || x[1] === '0 / 8').length);
+    await p.waitForTimeout(1300);
+    const bnAfter = await p.evaluate(() => { const t = performance.now(); return window.__bt.filter((x) => t - x[0] < 400).length; });
+    ok('S5C boss bar: holds "0 / 8" at the break, then disappears', bnBreak > 2 && bnAfter === 0 && (await p.evaluate(() => window.__bt.some((x) => x[1] === '0 / 8'))), JSON.stringify({ bnBreak, bnAfter }));
     ok('S5B boss: core break → +500×LV, +15 shards, prism wave, full flash, stinger', !br.active && br.downed === 1 && br.shards === 15 && br.bonus >= 500 * br.lv && br.rings === 1 && br.flash >= 1 && br.stinger === 1, JSON.stringify(br));
     await forceGameOver(p);
     const fin = await p.evaluate(() => ({ shown: Number(document.querySelector('.over-shards').dataset.final), boss: window.__prism.game.bossShards }));
     ok('S5B boss: core shards booked on the run result', fin.boss === 15 && fin.shown >= 15, JSON.stringify(fin));
     await cb.close();
+  }
+  // 5C: the aim hint retires after the first 3 turns ever (saved once)
+  {
+    const hc = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'en-US' });
+    await hc.addInitScript(() => { if (!sessionStorage.getItem('h')) { sessionStorage.setItem('h', '1'); localStorage.setItem('prismrush.v5', JSON.stringify({ v: 5, plays: 2, tutorialDone: true })); } });
+    const p = await hc.newPage(); watch(p, 'aimhint');
+    await boot(p); await play(p);
+    const seen = [];
+    for (let i = 0; i < 3; i++) {
+      seen.push(await p.evaluate(() => window.__prism.hud.hint));
+      await p.evaluate(() => { const g = window.__prism.game; for (const b of g.grid) b.alive = false; g.cell(4, 3).alive = true; g.cell(4, 3).hp = 99; g.pressure = 3; });
+      await drag(p, 195, 700, 196, 300);
+      await p.waitForFunction(() => window.__prism.game.canFire(), null, { timeout: 30000 });
+    }
+    const after = await p.evaluate(() => ({ h: window.__prism.hud.hint, saved: JSON.parse(localStorage.getItem('prismrush.v5')).tips.includes('aim'), turn: window.__prism.game.turn }));
+    ok('S5C aim hint: shown through the first 3 turns, then hidden and saved once', seen.every((x) => /Drag to aim/.test(x)) && after.h === '' && after.saved && after.turn === 3, JSON.stringify({ seen, after }));
+    await forceGameOver(p);
+    await p.click('[data-testid=retry]'); await p.waitForTimeout(400);
+    ok('S5C aim hint: stays hidden on later runs', (await p.evaluate(() => window.__prism.hud.hint)) === '');
+    await hc.close();
   }
   // touch never hovers
   {
@@ -846,6 +884,8 @@ async function forceGameOver(page) {
   for (const vp of [{ w: 360, h: 640 }, { w: 390, h: 844 }, { w: 412, h: 915 }, { w: 390, h: 844, sat: 44, sab: 24 }]) {
     const tag = `${vp.w}×${vp.h}${vp.sat ? ` cutout ${vp.sat}/${vp.sab}` : ''}`;
     const sc = await browser.newContext({ viewport: { width: vp.w, height: vp.h }, locale: 'en-US', deviceScaleFactor: 2 });
+    // returning player (tutorial done) → the aim hint is on screen for the 5C placement check
+    await sc.addInitScript(() => { if (!sessionStorage.getItem('sa')) { sessionStorage.setItem('sa', '1'); localStorage.setItem('prismrush.v5', JSON.stringify({ v: 5, plays: 1, tutorialDone: true })); } });
     const p = await sc.newPage(); watch(p, `safe ${tag}`);
     await boot(p);
     if (vp.sat) {
@@ -853,6 +893,19 @@ async function forceGameOver(page) {
       await p.evaluate(() => window.dispatchEvent(new Event('resize'))); await p.waitForTimeout(150);
     }
     await play(p);
+    // 5C: aim hint in the launcher strip, never over the board — even with the board filled to the danger line
+    const H = await p.evaluate(async () => {
+      const P = window.__prism, g = P.game, R = P.renderer;
+      for (let r = 0; r < 9; r++) for (let c = 0; c < 7; c++) { const b = g.cell(r, c); b.alive = true; b.type = 0; b.hp = b.maxHp = 9; b.fuse = -1; }
+      let hit = null; const c2 = R.ctx; const ft = c2.fillText.bind(c2);
+      c2.fillText = (txt, x, y, ...a) => { if (txt === P.hud.hint) { const m = c2.getTransform(); hit = { dev: m.d * y + m.f, sc: m.d }; } return ft(txt, x, y, ...a); };
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      c2.fillText = ft;
+      const o = { x: 0, y: 0 }; R.toClient(0, 178 + 9 * 100, o); const boardBottom = o.y; R.toClient(0, 1212, o);
+      return { hint: P.hud.hint, top: hit && (hit.dev - 14 * hit.sc) / R.dpr, bottom: hit && (hit.dev + 14 * hit.sc) / R.dpr, boardBottom, floor: o.y };
+    });
+    ok(`S5C safe area ${tag}: aim hint drawn below the board (launcher strip) on a full board`, !!H.hint && H.top !== null && H.top > H.boardBottom && H.bottom < H.floor, JSON.stringify(H));
+    await p.evaluate(() => { const g = window.__prism.game; for (const b of g.grid) b.alive = false; g.cell(2, 3).alive = true; });
     const L = await p.evaluate(({ sat, sab }) => {
       const R = window.__prism.renderer, o = { x: 0, y: 0 };
       const at = (x, y) => { R.toClient(x, y, o); return { x: o.x, y: o.y }; };
@@ -872,14 +925,22 @@ async function forceGameOver(page) {
       return { top: n.top, bottom: n.bottom, bandTop: a.y, wall: b.y };
     });
     ok(`S5 safe area ${tag}: quality notice fully inside the HUD band above the board`, N.bottom <= N.wall + 0.5 && N.top >= N.bandTop - 0.5, JSON.stringify(N));
-    await p.evaluate(() => window.__prism.tip('SHIELD: gold-dashed blocks can’t break — break the shield first'));
-    await p.waitForTimeout(250);
-    const T = await p.evaluate(() => {
-      const n = document.querySelector('[data-testid=tip]').getBoundingClientRect(); const R = window.__prism.renderer, a = { x: 0, y: 0 }, b = { x: 0, y: 0 }, c = { x: 0, y: 0 };
-      R.toClient(0, 0, a); R.toClient(0, 42, b); R.toClient(0, 178, c);
-      return { top: n.top, bottom: n.bottom, band: a.y, bandEnd: b.y, board: c.y, w: n.width };
-    });
-    ok(`S5B safe area ${tag}: gimmick tip inside the HUD top strip, never over the board`, T.top >= T.band - 0.5 && T.bottom <= T.bandEnd + 0.5 && T.bottom < T.board && T.w > 40, JSON.stringify(T));
+    // 5C: every real tip (en + ko) shows in full — ≤ 2 lines inside the 64-unit HUD strip, no ellipsis
+    const T = await p.evaluate(async (texts) => {
+      const out = [];
+      for (const txt of texts) {
+        window.__prism.tip(txt);
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const e = document.querySelector('[data-testid=tip]'), n = e.getBoundingClientRect(); const R = window.__prism.renderer, a = { x: 0, y: 0 }, b = { x: 0, y: 0 }, c = { x: 0, y: 0 };
+        R.toClient(0, 0, a); R.toClient(0, 64, b); R.toClient(0, 178, c);
+        const lh = parseFloat(getComputedStyle(e).lineHeight);
+        out.push({ txt: txt.slice(0, 14), top: n.top, bottom: n.bottom, band: a.y, bandEnd: b.y, board: c.y, full: e.scrollHeight <= e.clientHeight + 1, lines: Math.round((e.clientHeight - 2) / lh), sm: e.classList.contains('tip-sm') });
+      }
+      return out;
+    }, TIPS);
+    const badT = T.filter((x) => !(x.top >= x.band - 0.5 && x.bottom <= x.bandEnd + 0.5 && x.bottom < x.board && x.full && x.lines <= 2));
+    ok(`S5C safe area ${tag}: all ${T.length} gimmick tips (en+ko) show in full, ≤ 2 lines, inside the HUD strip`, badT.length === 0, JSON.stringify(badT.length ? badT : T.filter((x) => x.sm).length));
+    if (vp.w === 360) await p.screenshot({ path: `${OUT}/s5c-tip-360.png` });
     await p.getByRole('button', { name: 'PAUSED' }).click(); await p.waitForTimeout(250);
     const M = await p.evaluate(() => { const bs = [...document.querySelectorAll('.modal:not(.hidden) .card .btn')].map((b) => b.getBoundingClientRect()); return { bottom: Math.max(...bs.map((r) => r.bottom)), top: Math.min(...bs.map((r) => r.top)), H: innerHeight }; });
     ok(`S5 safe area ${tag}: pause modal buttons clear of both insets`, M.bottom <= M.H - (vp.sab || 0) && M.top >= (vp.sat || 0), JSON.stringify(M));

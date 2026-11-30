@@ -88,7 +88,6 @@ let hitstop = 0;
 let hitstopCool = 0;
 let slowmo = 0;
 let dyingT = 0;
-let firstShot = true;
 let pointerId = -1;
 let lastCard = '';
 let sidesDirty = true;
@@ -292,7 +291,8 @@ function startRun(m: RunMode): void {
   slowmo = 0;
   aim.active = false;
   hud.best = data.best;
-  hud.hint = tutorial ? '' : firstShot ? t('aimHint') : m === 'daily' ? t('dailyRun', { key: progress.todayKey }) : m === 'practice' ? t('practiceNote') : '';
+  // the aim hint stays for the first 3 turns ever (then retired once, saved as tip 'aim')
+  hud.hint = tutorial ? '' : !data.tips.includes('aim') ? AIM_HINT : m === 'daily' ? t('dailyRun', { key: progress.todayKey }) : m === 'practice' ? t('practiceNote') : '';
   tutStep = tutorial ? 1 : 0;
   tutAimT = 0;
   tutFinishing = false;
@@ -554,8 +554,7 @@ const release = (e: PointerEvent, cancel: boolean): void => {
   if (state !== 'play' || cancel) { aim.active = false; return; }
   updateAim(e.clientX, e.clientY);
   if (aim.active && game.fire(aim.dx, aim.dy)) {
-    firstShot = false;
-    hud.hint = '';
+    if (hud.hint !== AIM_HINT) hud.hint = '';
     tutorialFired();
   }
   aim.active = false;
@@ -641,7 +640,7 @@ landscape.addEventListener('change', (e) => { if (e.matches) setPaused(true); })
 
 // ───────────────────────────── one-time tips ─────────────────────────────
 
-const TIP_KEY: Record<TipId, StrKey> = { fever: 'tipFever', mirror: 'tipMirror', shield: 'tipShield', boss: 'tipBoss' };
+const TIP_KEY: Record<TipId, StrKey> = { fever: 'tipFever', mirror: 'tipMirror', shield: 'tipShield', boss: 'tipBoss', aim: 'aimHint' };
 function showTip(id: TipId): void {
   if (!takeTip(data, id)) return;
   progress.persist();
@@ -823,6 +822,10 @@ function handleEvents(): void {
         break;
       case Ev.TurnEnd:
         audio.setIntensity(game.level, 0);
+        if (hud.hint === AIM_HINT && game.turn >= AIM_HINT_TURNS) {
+          hud.hint = '';
+          if (takeTip(data, 'aim')) progress.persist();
+        }
         progress.persist(); // live counters (blocks broken) survive a closed tab
         checkMissionsLive();
         sidesDirty = true;
@@ -1000,4 +1003,6 @@ window.setTimeout(() => {
 }, 900);
 
 const FEVER_TXT = t('feverBanner');
+const AIM_HINT = t('aimHint');
+const AIM_HINT_TURNS = 3;
 const COMBO_TXT: string[] = Array.from({ length: COMBO_MAX + 1 }, (_, i) => `${t('combo')} ×${i}`);

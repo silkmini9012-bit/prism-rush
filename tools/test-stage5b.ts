@@ -8,7 +8,7 @@ import {
 import { BlockType, Ev, Phase } from '../src/core/types';
 import { bossHp, bossRound, generateBossRow, generateRow, levelParams, WELCOME_ROWS, WELCOME_SEED } from '../src/core/generator';
 import { buySkin, isSkinUnlocked, SKIN_RULES, SkinStats, skinProgress } from '../src/core/meta';
-import { defaultSave, migrate, SAVE_VERSION } from '../src/core/save';
+import { defaultSave, migrate, SAVE_VERSION, takeTip } from '../src/core/save';
 import { mergeProgress } from '../src/core/sync';
 import { SupabaseCloud } from '../src/platform/supabase';
 
@@ -323,6 +323,15 @@ check('boss: BOSS_EVERY = 10 and the core sits on the board centre pair', BOSS_E
   const b = defaultSave(); b.records.splits = 80;
   const mg = mergeProgress(a, b);
   check('save v5: cloud merge keeps purchased skins + the higher split count', mg.skins.join() === 'gold' && mg.records.splits === 80);
+}
+
+// ───────────── 5C: aim hint retirement is a saved one-time tip ─────────────
+{
+  check('5C aim hint: "aim" survives migration (v4/v5), junk still dropped', migrate({ v: 4, tips: ['aim', 'fever', 'nope'] }).tips.join() === 'fever,aim');
+  const s5 = defaultSave();
+  check('5C aim hint: retired once (takeTip true, then false)', takeTip(s5, 'aim') && !takeTip(s5, 'aim') && s5.tips.join() === 'aim');
+  const a5 = defaultSave(); a5.tips = ['aim'];
+  check('5C aim hint: cloud merge keeps it retired', mergeProgress(defaultSave(), a5).tips.includes('aim'));
 }
 
 // ───────────── privacy: the skin choice never leaves the device ─────────────

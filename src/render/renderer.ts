@@ -46,6 +46,10 @@ interface Popup {
 
 export const POPUP_COMBO = 1;
 export const POPUP_BANNER = 2;
+/** v1.4.0 (5C): HUD hint line lives in the launcher strip (danger line 1090 … floor 1212), never on the board */
+export const HINT_Y = 1140;
+/** boss bar keeps showing "0 / max" this long after the core breaks (s) */
+const BOSS_LINGER = 0.8;
 
 export interface HudInfo {
   /** "next drop in N turns" labels indexed by N (0..3), pre-built so the frame loop never formats */
@@ -147,6 +151,11 @@ export class Renderer {
   private bestStr = '';
   private bestVal = -1;
   private lvStr = '';
+  private bossDowned = 0;
+  private bossLingerUntil = -1;
+  private bossMaxSeen = 1;
+  private bossStr = '';
+  private bossKey = -1;
   private lvVal = -1;
 
   constructor(readonly canvas: HTMLCanvasElement) {
@@ -1266,9 +1275,14 @@ export class Renderer {
       this.bestVal = bv;
       this.bestStr = `${hud.bestLabel} ${bv}`;
     }
+    // boss bar: live core, or "0 / max" for BOSS_LINGER s after it breaks
+    if (game.bossesDowned < this.bossDowned) this.bossDowned = game.bossesDowned; // new run
+    if (game.bossesDowned > this.bossDowned) { this.bossDowned = game.bossesDowned; this.bossLingerUntil = this.time + BOSS_LINGER; }
+    const bossBar = game.bossActive || this.time < this.bossLingerUntil;
+    if (game.bossActive) this.bossMaxSeen = game.bossMaxHp;
     if (game.fever) this.drawFeverChip(game, hud);
-    else if (!game.bossActive) g.fillText(this.bestStr, WORLD_W / 2, 128); // the boss bar takes this line
-    if (game.bossActive) this.drawBossBar(game, hud);
+    else if (!bossBar) g.fillText(this.bestStr, WORLD_W / 2, 128); // the boss bar takes this line
+    if (bossBar) this.drawBossBar(game, hud, game.bossActive ? Math.max(0, game.bossHp) : 0, this.bossMaxSeen);
     // level, top-left
     const lp = this.levelPulse;
     g.textAlign = 'left';
@@ -1298,7 +1312,7 @@ export class Renderer {
       g.font = F600_24;
       g.globalAlpha = 0.55 + 0.35 * Math.sin(this.time * 3);
       g.fillStyle = INK;
-      g.fillText(hud.hint, WORLD_W / 2, DANGER_Y - 70);
+      g.fillText(hud.hint, WORLD_W / 2, HINT_Y);
       g.globalAlpha = 1;
     }
   }
@@ -1363,10 +1377,13 @@ export class Renderer {
   }
 
   /** BOSS CORE hp bar in the HUD band (world y 134–140), under the score / fever chip, above the preview strip */
-  private drawBossBar(game: Game, hud: HudInfo): void {
+  private drawBossBar(game: Game, hud: HudInfo, hp: number, max: number): void {
     const g = this.ctx;
-    const w = 260, x = WORLD_W / 2 - w / 2 + 30, y = 134, h = 6;
-    const f = Math.max(0, Math.min(1, game.bossHp / Math.max(1, game.bossMaxHp)));
+    const w = 240, x = WORLD_W / 2 - w / 2 + 10, y = 134, h = 6;
+    const f = Math.max(0, Math.min(1, hp / Math.max(1, max)));
+    // "hp / max" right of the bar, formatted only when the numbers change
+    const key = hp * 1000 + max;
+    if (key !== this.bossKey) { this.bossKey = key; this.bossStr = `${hp} / ${max}`; }
     g.textAlign = 'right';
     g.textBaseline = 'middle';
     g.font = this.font(15);
@@ -1378,6 +1395,9 @@ export class Renderer {
     g.globalAlpha = 0.75 + 0.25 * Math.sin(this.time * 6);
     g.fillRect(x, y, w * f, h);
     g.globalAlpha = 1;
+    g.textAlign = 'left';
+    g.fillStyle = hp > 0 ? INK : TYPE_CSS[BlockType.Core];
+    g.fillText(this.bossStr, x + w + 10, y + h / 2 + 1);
   }
 
   /** top-left, under the level pips: combo → 5 gauge before fever, remaining time during it */
