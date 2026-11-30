@@ -308,3 +308,10 @@ body { user-select: none; -webkit-user-select: none; touch-action: none; }
 
 .legal { display: flex; gap: 16px; justify-content: center; margin-top: 8px; }
 .legal-link { color: var(--dim); font-size: 13px; min-height: 44px; display: inline-flex; align-items: center; }
+
+/* v1.3.1: quality notice = one line in the HUD band (world y ≈ 108–165), above the board's top wall */
+.screen.notice { inset: auto; display: block; position: absolute; padding: 4px 10px; z-index: 7; pointer-events: none;
+  left: calc(var(--board-left, 0px) + var(--board-w, 360px) * 0.05); width: calc(var(--board-w, 360px) * 0.9);
+  top: calc(var(--board-top, 0px) + var(--board-h, 1300px) * 0.083); font-size: 11px; line-height: 16px; font-weight: 600;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center;
+  background: rgba(12, 18, 46, .9); border: 1px solid var(--line); border-radius: 10px; color: var(--dim); }
