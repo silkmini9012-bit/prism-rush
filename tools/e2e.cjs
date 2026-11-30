@@ -291,7 +291,7 @@ async function forceGameOver(page) {
     await fp.click('[data-testid=play]');
     await fp.waitForTimeout(250);
     ok('S4 veil fades on the title → board switch', (await fp.locator('.veil.fading').count()) === 1);
-    ok('S4 first run = welcome board (prism above the launcher)', (await fp.evaluate(() => { const g = window.__prism.game; const b = g.cell(2, 3); return g.seed === 'welcome' && b.alive && b.type === 4; })));
+    ok('S4 first run = welcome board (prism in the bottom row, col 1)', (await fp.evaluate(() => { const g = window.__prism.game; const b = g.cell(2, 1); return g.seed === 'welcome' && b.alive && b.type === 4; })));
     ok('S4 tutorial step 1 shown + pulsing ring', /Drag anywhere to aim/.test((await fp.locator('[data-testid=tut-text]').textContent()) || '') &&
       (await fp.evaluate(() => window.__prism.renderer.ring2.active)));
     await fp.addStyleTag({ content: '.fps{display:none!important}' });
