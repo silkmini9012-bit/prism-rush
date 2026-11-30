@@ -11,7 +11,8 @@
 npm ci
 npm run dev          # http://localhost:5173  (?debug=1 → FPS 오버레이)
 npm run typecheck    # tsc --noEmit
-npm test             # 코어 단위 테스트 65개 (규칙 15 + 2단계 35 + v1.1.1 15)
+npm test             # 단위 테스트 117개 (코어 65 + 계정/클라우드 52)
+npm run test:schema  # supabase/schema.sql을 임시 PostgreSQL에서 24개 시나리오로 검증 (Postgres 설치 시)
 npm run sim          # 봇 플레이로 난이도/판 길이 측정 (`npm run sim -- 40 max` = 랩 전부 최대)
 npm run career       # 봇 커리어: 첫 업그레이드·만렙까지 판 수, 판당 파편
 npm run preview &    # :4173
@@ -35,7 +36,7 @@ npm run assets   # @capacitor/assets → android/app/src/main/res
 ## APK 받는 법 (폰에서 바로)
 
 1. 이 저장소의 **Releases → `latest`** 를 엽니다 (`https://github.com/silkmini9012-bit/prism-rush/releases/tag/latest`).
-2. `PrismRush-1.1.1-release.apk` 를 폰에서 다운로드합니다. (versionName은 `package.json`의 version, versionCode는 Actions 실행 번호)
+2. `PrismRush-1.2.0-release.apk` 를 폰에서 다운로드합니다. (versionName은 `package.json`의 version, versionCode는 Actions 실행 번호)
 3. 파일을 열고 "출처를 알 수 없는 앱 설치"를 허용합니다.
 
 `main`(그리고 `claude/**` 개발 브랜치)에 푸시할 때마다 GitHub Actions가 서명된 release/debug APK를 빌드해서 `latest` 릴리스를 새로 만듭니다. Actions 실행 결과의 artifact로도 받을 수 있습니다.
@@ -156,6 +157,62 @@ localStorage 키 `prismrush.v2`. 처음 실행할 때 v1(`prismrush.v1`)의 best
   missions: { dateKey, progress: [n,n,n], done: [b,b,b] } }
 ```
 
+## 3단계 — 계정 · 클라우드 · 리더보드 (v1.2.0)
+
+**원칙:** 서버가 없어도 100% 동작합니다. Supabase 자격증명(`VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`)을 넣으면 코드 수정 없이 켜집니다. 켜는 방법은 **[docs/ACCOUNTS.md](docs/ACCOUNTS.md)**(5분 가이드)에 있습니다.
+
+### 어댑터 구조
+```
+src/platform/auth.ts      AuthProvider { signUpEmail, signInEmail, signInGuest, signOut, getSession,
+                                         onAuthChange, updateNickname, deleteAccount }
+                          └ LocalAuth (기본): 기기 계정, PBKDF2-SHA256 12만 회 + 16B salt, 게스트는 즉시 생성
+src/platform/cloud.ts     CloudProvider { pushProgress, pullProgress, submitRun, fetchLeaderboard, deleteUserData }
+                          ├ LocalCloud (기본): 기기 내 진행도와 런 기록, core 규칙으로 검증·랭킹
+                          └ QueuedCloud: 오프라인 제출 큐(최대 20건, 순서대로 자동 flush)
+src/platform/supabase.ts  SupabaseAuth / SupabaseCloud — backend.ts가 env가 있을 때만 dynamic import
+src/platform/backend.ts   env 없음 또는 SDK 로드 실패 → 로컬 폴백 (UI에 "기기 계정" 배지)
+src/ui/account.ts         세션 수명주기, 동기화(서버 우선 최댓값 병합 + 로컬 백업 1개), 제출, 리더보드
+src/core/verify.ts        점수 검증 규칙 (SQL submit_run과 1:1, 패리티 테스트 있음)
+src/core/sync.ts          진행도 병합 · src/core/leaderboard.ts 랭킹
+```
+Supabase SDK는 별도 청크로 빌드되어 env가 없으면 아예 받지 않습니다.
+
+### 스키마 요약 (`supabase/schema.sql`)
+- **테이블**
+  - `profiles`: `auth.users`를 참조. 닉네임은 unique, 2~16자.
+  - `runs`: mode `daily|casual`, seed, score, level, combo, duration, version, verified.
+- **트리거**: 가입(이메일·익명) 시 profile을 자동 생성하고, 닉네임이 겹치면 `-2` 같은 접미사를 붙입니다.
+- **RLS**
+  - profiles는 본인만 읽고 수정합니다. 공개 정보는 `public_profiles` 뷰의 닉네임·최고점뿐입니다.
+  - runs는 본인 행을 `verified=false`로만 insert할 수 있고, select는 verified 행만 됩니다. update/delete 권한은 회수했습니다.
+- **뷰**
+  - `leaderboard_all`: verified만, 유저별 최고 1개.
+  - `leaderboard_weekly`: 최근 7일.
+  - `leaderboard_daily`: daily 모드, 최근 2일 창. 클라이언트가 자신의 로컬 날짜 seed로 거릅니다.
+- **RPC**
+  - `submit_run` (SECURITY DEFINER): 20초 이상, 점수 ≤ 상한, 같은 seed 1회일 때만 `verified=true`.
+  - `set_nickname`, `delete_my_account`(cascade).
+- **anon key만** 사용하고, service_role 키는 쓰지 않습니다.
+
+### 점수 상한
+`1600 · level^2.1 · max(1, 분)^0.3`
+
+`tools/bounds.ts`로 봇 600판(기본/만렙 로드아웃, 조준 오차 5단계)을 돌려 맞췄습니다. 상한을 넘은 판은 0이고, 가장 높은 판도 상한의 44%(약 2.3배 여유)입니다.
+
+### 진행도 병합
+best, shards, 누적치, 업그레이드(항목별), 스트릭, 일일 기록, 미션은 모두 **최댓값**을 취하고 서버 사본을 기준으로 합칩니다. 기기 설정(테마, 사운드)은 로컬 값을 유지합니다. 병합 직전에는 로컬 사본을 `prismrush.backup.v1`에 하나 남깁니다.
+- 게스트가 가입하면 같은 user id를 유지하므로 기록이 그대로 이어집니다.
+- 로그아웃하면 서버에 push한 뒤 기기의 작업 사본을 비웁니다. 다시 로그인하면 서버에서 복원합니다.
+
+### UI
+- 타이틀 칩: 👤 닉네임과 배지(기기 계정/클라우드). 누르면 계정 모달이 열립니다.
+- 계정 모달: 로그인 / 회원가입(이메일, 비밀번호 8자 이상, 닉네임 2~16자), 게스트 시작.
+- 프로필: 닉네임 수정, 총 플레이·최고점·스트릭·랩 요약, 로그아웃, 계정 삭제(확인 단계 있음).
+- 🏆 리더보드: 오늘/주간/전체 탭, 내 행 강조, 상위 50명 + 내 순위 앞뒤 3명, 로딩·빈·오프라인 상태 문구.
+- 게임오버 카드에 제출 결과를 표시합니다: `#N위 등록`, 20초 미만, 검증 실패, 중복 seed, 오프라인 큐, 연습.
+
+개인정보 처리 초안은 [docs/PRIVACY.md](docs/PRIVACY.md)에 있습니다(수집 항목: 이메일, 닉네임, 점수).
+
 ## 구조
 
 ```
@@ -163,7 +220,8 @@ src/core      상태·물리·생성기·조준·메타(meta)·데일리/스트�
 src/render    Canvas 2D 렌더러, 스프라이트 베이크, 파티클 풀, 테마 팔레트
 src/audio     WebAudio 합성 SFX + BGM 스케줄러
 src/ui        DOM 오버레이(허브/랩/상자/부활/공유/설정), progress 컨트롤러, i18n, localStorage I/O
-src/platform  Capacitor 추상화 (햅틱/공유/상태바/스플래시)
+src/platform  Capacitor 추상화(햅틱/공유/상태바/스플래시) + auth/cloud 어댑터(Local/Supabase), KV, PBKDF2
+supabase/     schema.sql (+ test/: auth 스텁과 SQL 동작 테스트)
 tools/        make-brand-assets.mjs, sim.ts, test-core.ts, e2e.cjs
 ```
 
@@ -172,4 +230,5 @@ tools/        make-brand-assets.mjs, sim.ts, test-core.ts, e2e.cjs
 - **1단계 ✅** 코어 루프, 손맛, 오프라인 Android APK, Pages 웹 빌드.
 - **2단계 ✅ (v1.1.0)** 파편과 프리즘 랩, 오늘의 챌린지와 이모지 공유 카드, 스트릭·보호권·데일리 상자, 일일 미션, 테마 6종.
 - **2.5단계** 실제 플레이 데이터로 파편 수급과 비용 곡선 재조정, 공 스킨·트레일, 업적, 온라인 리더보드(시드별 점수 제출과 리플레이 검증 — 결정적 코어 덕분에 입력 로그만으로 재현 가능).
-- **3단계** 계정과 클라우드 세이브(v2 스키마를 그대로 동기화), Play Store 패키징(AAB, Play App Signing, 스토어 에셋), iOS.
+- **3단계 ✅ (v1.2.0)** 계정(기기/Supabase), 클라우드 진행도 동기화, 검증된 리더보드(오늘/주간/전체), 오프라인 제출 큐.
+- **4단계** Play Store 패키징(AAB, Play App Signing, 고정 서명 키, 스토어 에셋), 리플레이 기반 서버 재검증(결정적 코어로 입력 로그를 재생), 친구 리더보드, iOS.

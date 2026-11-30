@@ -193,6 +193,93 @@ async function forceGameOver(page) {
   await page.waitForTimeout(500);
   await page.screenshot({ path: `${OUT}/5-sunset.png` });
 
+  // ───────────── stage 3: guest → sign up → ranked run → leaderboard → sign out → sign in ─────────────
+  {
+    const actx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'en-US', deviceScaleFactor: 2 });
+    const ap = await actx.newPage(); watch(ap, 'account');
+    await ap.goto(URL);
+    await ap.waitForTimeout(1300);
+    if (await ap.locator('[data-testid=claim]').isVisible()) await ap.click('[data-testid=claim]');
+    await ap.waitForFunction(() => window.__prism.account && window.__prism.account.session, null, { timeout: 10000 });
+    const chip = (await ap.locator('[data-testid=account]').textContent()) || '';
+    ok('S3 boot starts a guest session + "Device account" badge (no Supabase env)', /Guest-\d{4}/.test(chip) && /Device account/.test(chip), chip);
+    await ap.click('[data-testid=account]');
+    await ap.click('[data-testid=tab-signup]');
+    await ap.fill('[data-testid=email]', 'bad-email');
+    await ap.fill('[data-testid=password]', 'short');
+    await ap.fill('[data-testid=nickname]', 'Neo');
+    await ap.click('[data-testid=auth-submit]');
+    await ap.waitForTimeout(200);
+    ok('S3 sign-up validation message shown', /valid email/.test((await ap.locator('[data-testid=auth-error]').textContent()) || ''));
+    await ap.fill('[data-testid=email]', 'neo@prism.test');
+    await ap.fill('[data-testid=password]', 'redpill123');
+    await ap.click('[data-testid=auth-submit]');
+    await ap.waitForFunction(() => window.__prism.account.session && !window.__prism.account.session.guest, null, { timeout: 10000 });
+    const stored = await ap.evaluate(() => localStorage.getItem('prismrush.accounts.v1') || '');
+    ok('S3 sign-up: PBKDF2 record stored, no plaintext password', !stored.includes('redpill123') && /"iterations":120000/.test(stored) && /"salt":"[0-9a-f]{32}"/.test(stored));
+    ok('S3 profile shows nickname + stats', (await ap.locator('[data-testid=nick-edit]').inputValue()) === 'Neo' && (await ap.locator('[data-testid=stat-plays]').isVisible()));
+    await ap.getByRole('button', { name: 'Close' }).last().click();
+    // a real ranked run: play ≥20 s of game time, then end it
+    await ap.click('[data-testid=play]');
+    await ap.waitForTimeout(300);
+    let turns = 0;
+    while ((await ap.evaluate(() => window.__prism.game.elapsed)) < 21 && turns < 40) {
+      await ap.waitForFunction(() => window.__prism.game.canFire() || window.__prism.state !== 'play', null, { timeout: 40000 });
+      if ((await ap.evaluate(() => window.__prism.state)) !== 'play') break;
+      await drag(ap, 195, 700, 80 + (turns % 5) * 60, 320);
+      turns++;
+    }
+    if ((await ap.evaluate(() => window.__prism.state)) === 'play') await forceGameOver(ap);
+    else await ap.waitForFunction(() => window.__prism.state === 'over', null, { timeout: 40000 });
+    await ap.waitForFunction(() => (document.querySelector('[data-testid=submit-note]')?.textContent || '').length > 0, null, { timeout: 10000 });
+    const note = (await ap.locator('[data-testid=submit-note]').textContent()) || '';
+    const runInfo = await ap.evaluate(() => ({ score: window.__prism.game.score, secs: window.__prism.game.elapsed }));
+    ok('S3 run ≥20s submitted + verified (ranked)', /Ranked #1/.test(note) && runInfo.secs >= 20, `${note} ${JSON.stringify(runInfo)}`);
+    await ap.screenshot({ path: `${OUT}/6-ranked.png` });
+    await ap.getByRole('button', { name: 'Home' }).click();
+    await ap.waitForTimeout(300);
+    await ap.click('[data-testid=leaderboard]');
+    await ap.click('[data-testid=lb-all]');
+    await ap.waitForFunction(() => document.querySelector('[data-testid=lb-body]')?.dataset.state === 'ready', null, { timeout: 10000 });
+    const me = (await ap.locator('[data-testid=lb-me]').textContent()) || '';
+    await ap.screenshot({ path: `${OUT}/7-leaderboard.png` });
+    ok('S3 leaderboard renders with my row highlighted', /#1/.test(me) && /Neo/.test(me) && me.replace(/\D/g, '').includes(String(runInfo.score)), me);
+    await ap.click('[data-testid=lb-daily]');
+    await ap.waitForFunction(() => ['ready', 'empty'].includes(document.querySelector('[data-testid=lb-body]')?.dataset.state || ''), null, { timeout: 10000 });
+    ok('S3 "Today" tab shows the empty state (casual run is not a daily)', (await ap.locator('[data-testid=lb-body]').getAttribute('data-state')) === 'empty');
+    await ap.getByRole('button', { name: 'Close' }).last().click();
+    const before = await ap.evaluate(() => { const d = window.__prism.progress.data; return { best: d.best, shards: d.shards, plays: d.plays }; });
+    // sign out → device copy cleared
+    await ap.click('[data-testid=account]');
+    await ap.click('[data-testid=signout]');
+    await ap.waitForTimeout(300);
+    const out = await ap.evaluate(() => { const d = window.__prism.progress.data; return { best: d.best, shards: d.shards, session: window.__prism.account.session }; });
+    ok('S3 sign-out clears the session and the device working copy', out.session === null && out.best === 0 && out.shards === 0, JSON.stringify(out));
+    // sign back in → progress restored from the account
+    await ap.click('[data-testid=tab-signin]');
+    await ap.fill('[data-testid=email]', 'NEO@prism.test');
+    await ap.fill('[data-testid=password]', 'wrongpass1');
+    await ap.click('[data-testid=auth-submit]');
+    await ap.waitForTimeout(400);
+    ok('S3 wrong password rejected', /Wrong email or password/.test((await ap.locator('[data-testid=auth-error]').textContent()) || ''));
+    await ap.fill('[data-testid=password]', 'redpill123');
+    await ap.click('[data-testid=auth-submit]');
+    await ap.waitForFunction(() => window.__prism.account.session && window.__prism.account.session.nickname === 'Neo', null, { timeout: 10000 });
+    const after = await ap.evaluate(() => { const d = window.__prism.progress.data; return { best: d.best, shards: d.shards, plays: d.plays }; });
+    ok('S3 re-login restores progress (best/shards/plays)', JSON.stringify(after) === JSON.stringify(before), `${JSON.stringify(before)} → ${JSON.stringify(after)}`);
+    ok('S3 profile best matches', ((await ap.locator('[data-testid=stat-best]').textContent()) || '').replace(/\D/g, '') === String(before.best));
+    await ap.screenshot({ path: `${OUT}/8-profile.png` });
+    // offline queue: go offline in Supabase terms isn't possible locally → assert queue empty + flush no-op
+    ok('S3 offline queue empty after a local submit', (await ap.evaluate(() => window.__prism.account.pendingCount())) === 0);
+    // delete account (2-step confirm)
+    await ap.click('[data-testid=delete]');
+    await ap.click('[data-testid=delete-yes]');
+    await ap.waitForTimeout(400);
+    const gone = await ap.evaluate(() => ({ s: window.__prism.account.session, users: localStorage.getItem('prismrush.accounts.v1') || '' }));
+    ok('S3 delete account removes the user (confirm step)', gone.s === null && !gone.users.includes('neo@prism.test'));
+    await actx.close();
+  }
+
   // P0-3: desktop side panel shows run stats, not the seed (no ?debug)
   {
     const dctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'en-US' });

@@ -21,3 +21,10 @@
 - Economy changes → run `npm run career` (target: first buy run 3–5, Lab maxed run 40–60) and `npm run sim -- 200` (median run 3–4 min).
 - Save changes → bump the schema in `save.ts` with a migration + test; never break `prismrush.v1`/`v2` loading.
 - Run `npm run e2e` (with `npm run preview` up) after UI-flow changes.
+
+## Stage 3 additions
+- The app must work with **no backend**. `src/platform/backend.ts` falls back to LocalAuth/LocalCloud; never make a code path require Supabase.
+- Supabase: **anon key only**. Never reference a `service_role` key anywhere in the repo or workflows. Privileged logic goes in SQL (RLS / SECURITY DEFINER).
+- `src/core/verify.ts` and `max_score_for`/`submit_run` in `supabase/schema.sql` must stay identical. Change both + update the parity values in `supabase/test/schema_test.sql`, then run `npm run test:schema`.
+- Passwords (device mode) only via `src/platform/password.ts` (PBKDF2-SHA256, 120k, 16B salt). Never log or store plaintext.
+- Adapters take a `KV` (MemoryKV in tests) so they stay testable in Node.

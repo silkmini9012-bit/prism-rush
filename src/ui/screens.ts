@@ -8,14 +8,14 @@ import { THEMES } from '../render/themes';
 
 // DOM overlays for menus (crisp text, real buttons, ≥48px targets). The board + HUD are canvas.
 
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] {
+export function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
   if (text !== undefined) e.textContent = text;
   return e;
 }
 
-function button(cls: string, label: string, onClick: (ev: MouseEvent) => void): HTMLButtonElement {
+export function button(cls: string, label: string, onClick: (ev: MouseEvent) => void): HTMLButtonElement {
   const b = el('button', `btn ${cls}`, label);
   b.type = 'button';
   b.addEventListener('click', (e) => {
@@ -49,6 +49,7 @@ export interface TitleView {
   missions: MissionView[];
   /** P0-4: just set a new casual best → celebrate on the title */
   newBest: boolean;
+  account: { nickname: string | null; guest: boolean; local: boolean };
 }
 
 export interface LabView {
@@ -76,6 +77,8 @@ export interface UiCallbacks {
   onClaimChest(ev: MouseEvent): void;
   onRevive(yes: boolean): void;
   onOpenLab(): void;
+  onOpenAccount(): void;
+  onOpenLeaderboard(): void;
 }
 
 export function missionText(m: Mission): string {
@@ -112,6 +115,7 @@ export class Screens {
   private overBest: HTMLElement;
   private overShards: HTMLElement;
   private overNote: HTMLElement;
+  private overSubmit: HTMLElement;
   private settings: HTMLElement;
   private settingsBody: HTMLElement;
   private lab: HTMLElement;
@@ -159,7 +163,10 @@ export class Screens {
     play.dataset.testid = 'play';
     const labBtn = button('lab-btn', t('lab'), () => { cb.onClick(); cb.onOpenLab(); });
     labBtn.dataset.testid = 'lab';
-    actions.append(play, labBtn);
+    const lbBtn = button('lb-btn', '🏆', () => { cb.onClick(); cb.onOpenLeaderboard(); });
+    lbBtn.setAttribute('aria-label', t('leaderboard'));
+    lbBtn.dataset.testid = 'leaderboard';
+    actions.append(play, labBtn, lbBtn);
     this.titleStats = el('div', 'title-stats');
     const gear = button('icon gear', '', () => { cb.onClick(); this.openSettings(); });
     gear.setAttribute('aria-label', t('settings'));
@@ -195,11 +202,13 @@ export class Screens {
     this.overBest = el('div', 'over-best');
     this.overStats = el('div', 'over-stats');
     this.overNote = el('div', 'over-note');
+    this.overSubmit = el('div', 'over-submit');
+    this.overSubmit.dataset.testid = 'submit-note';
     const row = el('div', 'row');
     const shareBtn = button('', t('share'), () => cb.onShare());
     shareBtn.dataset.testid = 'share';
     row.append(shareBtn, button('ghost', t('home'), () => cb.onHome()));
-    oc.append(this.overTitle, this.overBadge, this.overScore, this.overShards, this.overBest, this.overStats, this.overNote,
+    oc.append(this.overTitle, this.overBadge, this.overScore, this.overShards, this.overBest, this.overStats, this.overNote, this.overSubmit,
       button('primary', t('retry'), () => cb.onRestart()), row);
     this.over.append(oc);
 
@@ -282,7 +291,11 @@ export class Screens {
     shard.dataset.testid = 'shards';
     const streak = el('div', 'chip', `🔥 ${t('streak', { n: v.streak })}${v.shield ? ' · 🛡' : ''}`);
     streak.title = v.shield ? t('shield') : '';
-    this.chips.append(shard, streak);
+    const acc = button('chip acct-chip', '', () => { this.cb.onClick(); this.cb.onOpenAccount(); });
+    acc.dataset.testid = 'account';
+    acc.append(el('span', '', `👤 ${v.account.nickname ?? t('signIn')}`));
+    if (v.account.local) acc.append(el('span', 'badge-mode local', t('deviceAccount')));
+    this.chips.append(shard, acc, streak);
     // P0-4: casual best, big, right under the logo (+ celebration after a new record)
     this.titleBest.textContent = '';
     this.titleBest.classList.toggle('celebrate', v.newBest);
@@ -373,6 +386,7 @@ export class Screens {
     this.overBest.textContent = `${t('best')} ${fmt(o.best)}`;
     this.overStats.textContent = o.stats;
     this.overNote.textContent = o.note;
+    this.overSubmit.textContent = '';
     this.overShards.textContent = '';
     cancelAnimationFrame(this.countRaf);
     const start = performance.now();
@@ -400,6 +414,11 @@ export class Screens {
     this.overBadge.classList.remove('pop');
     delete this.overShards.dataset.final;
     this.countRaf = requestAnimationFrame(step);
+  }
+
+  /** leaderboard submission outcome under the game-over stats */
+  setSubmitNote(text: string): void {
+    this.overSubmit.textContent = text;
   }
 
   hideOver(): void {
