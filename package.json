@@ -12,9 +12,12 @@
     "assets": "npx -y @capacitor/assets@3.0.5 generate --android --iconBackgroundColor '#070b1e' --iconBackgroundColorDark '#070b1e' --splashBackgroundColor '#070b1e' --splashBackgroundColorDark '#070b1e'",
     "cap:sync": "npm run build && npx cap sync android",
     "sim": "esbuild tools/sim.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/sim.mjs --log-level=warning && node node_modules/.cache/sim.mjs",
-    "test": "esbuild tools/test-core.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/test-core.mjs --log-level=warning && node node_modules/.cache/test-core.mjs",
+    "test": "npm run -s test:core && npm run -s test:accounts",
     "e2e": "node tools/e2e.cjs",
-    "career": "esbuild tools/career.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/career.mjs --log-level=warning && node node_modules/.cache/career.mjs"
+    "career": "esbuild tools/career.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/career.mjs --log-level=warning && node node_modules/.cache/career.mjs",
+    "test:core": "esbuild tools/test-core.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/test-core.mjs --log-level=warning && node node_modules/.cache/test-core.mjs",
+    "test:accounts": "esbuild tools/test-accounts.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/test-accounts.mjs --log-level=warning && node node_modules/.cache/test-accounts.mjs",
+    "test:schema": "bash tools/test-schema.sh"
   },
   "dependencies": {
     "@capacitor/android": "^7.6.11",
@@ -22,7 +25,8 @@
     "@capacitor/haptics": "^7.0.5",
     "@capacitor/share": "^7.0.4",
     "@capacitor/splash-screen": "^7.0.5",
-    "@capacitor/status-bar": "^7.0.6"
+    "@capacitor/status-bar": "^7.0.6",
+    "@supabase/supabase-js": "^2.120.0"
   },
   "devDependencies": {
     "@capacitor/cli": "^7.6.11",
