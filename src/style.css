@@ -305,3 +305,6 @@ body { user-select: none; -webkit-user-select: none; touch-action: none; }
   .play-btn, .lab-btn, .lb-btn { min-height: 52px; }
   .title-stats { margin-bottom: 52px; }
 }
+
+.legal { display: flex; gap: 16px; justify-content: center; margin-top: 8px; }
+.legal-link { color: var(--dim); font-size: 13px; min-height: 44px; display: inline-flex; align-items: center; }

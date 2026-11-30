@@ -420,6 +420,25 @@ async function forceGameOver(page) {
     await xctx.close();
   }
 
+  // legal pages (served from dist/, deployed to Pages /privacy/ and /terms/)
+  {
+    const gctx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'ko-KR' });
+    const gp = await gctx.newPage(); watch(gp, 'legal');
+    const base = URL.replace(/\?.*$/, '');
+    await gp.goto(base + 'privacy/');
+    ok('S4 /privacy/ auto-selects Korean for ko devices', /개인정보 처리방침/.test((await gp.locator('article[data-lang=ko]').textContent()) || '') && await gp.locator('article[data-lang=ko]').isVisible() && !(await gp.locator('article[data-lang=en]').isVisible()));
+    await gp.click('button[data-l=en]');
+    ok('S4 /privacy/ English toggle + table rendered', await gp.locator('article[data-lang=en]').isVisible() && (await gp.locator('article[data-lang=en] table td').count()) >= 8);
+    await gp.goto(base + 'terms/?lang=en');
+    ok('S4 /terms/ renders (en via ?lang)', /Terms of Use/.test((await gp.locator('article[data-lang=en] h1').textContent()) || ''));
+    await gp.goto(URL); await gp.waitForTimeout(1300);
+    if (await gp.locator('[data-testid=claim]').isVisible()) await gp.click('[data-testid=claim]');
+    await gp.click('.gear'); await gp.waitForTimeout(250);
+    const href = await gp.locator('[data-testid=legal-privacy]').getAttribute('href');
+    ok('S4 settings link to the privacy policy (ko)', href === 'https://silkmini9012-bit.github.io/prism-rush/privacy/?lang=ko', href || '');
+    await gctx.close();
+  }
+
   // P0-3: desktop side panel shows run stats, not the seed (no ?debug)
   {
     const dctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'en-US' });

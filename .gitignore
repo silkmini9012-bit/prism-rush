@@ -14,3 +14,6 @@ android/app/release/
 e2e-out/
 .env.local
 .env
+store/raw/
+public/privacy/
+public/terms/

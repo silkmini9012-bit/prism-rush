@@ -66,6 +66,8 @@ const PERFECT_SLOWMO = 0.06;
 let tutStep = 0; // 0 = off, 1 aim, 2 release, 3 hit the prism
 let tutAimT = 0;
 let tutTurns = 0;
+/** debug-only (?debug=1): freeze sim + particles for store screenshots */
+let frozen = false;
 
 let state: State = 'boot';
 let mode: RunMode = 'normal';
@@ -630,6 +632,7 @@ if (debug) {
     get account() { return account; },
     quality,
     get tutStep() { return tutStep; },
+    set freeze(v: boolean) { frozen = v; },
   };
 }
 
@@ -646,6 +649,11 @@ function frame(now: number): void {
       renderer.quality = quality.level;
       screens.toast(t('qualityLowered'), 2200);
     }
+  }
+
+  if (frozen) {
+    renderer.draw(game, 1, 'play', aim, hud);
+    return;
   }
 
   if (state === 'play' || state === 'dying') {

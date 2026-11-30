@@ -1,4 +1,7 @@
-import { t, StrKey } from './i18n';
+import { lang, t, StrKey } from './i18n';
+
+/** public legal pages (also bundled under dist/, but links open the canonical Pages copy) */
+export const LEGAL_BASE = 'https://silkmini9012-bit.github.io/prism-rush/';
 import type { Settings } from './storage';
 import type { Mission } from '../core/daily';
 import type { ThemeId, UpgradeId, UpgradeLevels } from '../core/meta';
@@ -639,6 +642,17 @@ export class Screens {
     segmented(t('haptics'), 'haptics', s.haptics, [[0, t('h_0')], [1, t('h_1')], [2, t('h_2')]],
       (v) => this.cb.onSettingsChange({ ...this.getSettings(), haptics: v }));
     toggle('reduceShake', t('reduceShake'));
+    // legal (store requirement: privacy policy reachable in-app)
+    const legal = el('div', 'legal');
+    for (const [slug, label] of [['privacy', t('privacy')], ['terms', t('terms')]] as const) {
+      const a = el('a', 'legal-link', label);
+      a.href = `${LEGAL_BASE}${slug}/?lang=${lang}`;
+      a.target = '_blank';
+      a.rel = 'noopener';
+      a.dataset.testid = `legal-${slug}`;
+      legal.append(a);
+    }
+    this.settingsBody.append(legal);
     // theme picker
     const tv = this.getThemes();
     this.settingsBody.append(el('div', 'set-label', t('theme')));

@@ -105,7 +105,7 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon --stacktrace assembleRelease assembleDebug
+          ./gradlew --no-daemon --stacktrace assembleRelease assembleDebug bundleRelease
 
       - name: Verify signatures
         run: |
@@ -116,12 +116,30 @@ jobs:
           mkdir -p out
           cp android/app/build/outputs/apk/release/app-release.apk "out/PrismRush-$PRISM_VERSION_NAME-release.apk"
           cp android/app/build/outputs/apk/debug/app-debug.apk "out/PrismRush-$PRISM_VERSION_NAME-debug.apk"
+          cp android/app/build/outputs/bundle/release/app-release.aab "out/PrismRush-$PRISM_VERSION_NAME-release.aab"
           ls -la out
+
+      - name: Store checks (size, 64-bit/16 KB, permissions, targetSdk)
+        run: |
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          APK="out/PrismRush-$PRISM_VERSION_NAME-release.apk"
+          AAB="out/PrismRush-$PRISM_VERSION_NAME-release.aab"
+          SIZE=$(stat -c%s "$APK"); echo "release APK: $SIZE bytes"
+          [ "$SIZE" -le 8388608 ] || { echo "::error::APK larger than 8 MB"; exit 1; }
+          SO=$( (unzip -l "$APK"; unzip -l "$AAB") | grep -c '\.so$' || true)
+          echo "native libraries: $SO (0 → 64-bit + 16 KB page size requirements are satisfied trivially)"
+          [ "$SO" -eq 0 ] || { echo "::error::native .so found — check 64-bit and 16 KB alignment"; exit 1; }
+          "$BT/aapt2" dump badging "$APK" | tee badging.txt | grep -E "^package:|targetSdkVersion|^sdkVersion|uses-permission" || true
+          grep -q "name='com.silkmini.prismrush'" badging.txt
+          TSDK=$(sed -n "s/^targetSdkVersion:'\([0-9]*\)'/\1/p" badging.txt); echo "targetSdk=$TSDK"; [ "$TSDK" -ge 35 ]
+          if grep -E "uses-permission: name='android.permission.(CAMERA|RECORD_AUDIO|ACCESS_(FINE|COARSE|BACKGROUND)_LOCATION|READ_|WRITE_EXTERNAL|READ_CONTACTS|SEND_SMS|CALL_PHONE|POST_NOTIFICATIONS|BLUETOOTH)" badging.txt; then
+            echo "::error::dangerous permission present"; exit 1; fi
+          echo "store checks passed"
 
       - uses: actions/upload-artifact@v4
         with:
           name: prism-rush-apk-${{ env.PRISM_VERSION_NAME }}
-          path: out/*.apk
+          path: out/*
           if-no-files-found: error
 
       - name: Publish to the "latest" release
@@ -129,8 +147,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete latest --cleanup-tag --yes || true
-          gh release create latest out/*.apk \
+          gh release create latest out/*.apk out/*.aab \
             --target "$GITHUB_SHA" \
             --title "PRISM RUSH $PRISM_VERSION_NAME (build $PRISM_VERSION_CODE)" \
-            --notes "Automatic build from \`${GITHUB_REF_NAME}\` @ ${GITHUB_SHA::7}. On your phone: download **PrismRush-$PRISM_VERSION_NAME-release.apk** and open it (allow installs from your browser)." \
+            --notes "Automatic build from \`${GITHUB_REF_NAME}\` @ ${GITHUB_SHA::7}. On your phone: download **PrismRush-$PRISM_VERSION_NAME-release.apk** and open it (allow installs from your browser). For Google Play, upload **PrismRush-$PRISM_VERSION_NAME-release.aab**." \
             --latest

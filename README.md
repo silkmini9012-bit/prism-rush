@@ -11,12 +11,13 @@
 npm ci
 npm run dev          # http://localhost:5173  (?debug=1 → FPS 오버레이)
 npm run typecheck    # tsc --noEmit
-npm test             # 단위 테스트 117개 (코어 65 + 계정/클라우드 52)
+npm test             # 단위 테스트 147개 (코어 65 + 계정/클라우드 52 + 4단계 30)
 npm run test:schema  # supabase/schema.sql을 임시 PostgreSQL에서 24개 시나리오로 검증 (Postgres 설치 시)
 npm run sim          # 봇 플레이로 난이도/판 길이 측정 (`npm run sim -- 40 max` = 랩 전부 최대)
 npm run career       # 봇 커리어: 첫 업그레이드·만렙까지 판 수, 판당 파편
 npm run preview &    # :4173
-npm run e2e          # 헤드리스 Chromium e2e (로컬 Playwright 필요), 스크린샷 → e2e-out/
+npm run e2e          # 헤드리스 Chromium e2e 77개 (로컬 Playwright 필요), 스크린샷 → e2e-out/
+npm run store        # 스토어 자산: 아이콘·피처/프로모 그래픽·스크린샷 8장 (preview 실행 중이어야 함)
 npm run build        # dist/
 ```
 
@@ -36,7 +37,7 @@ npm run assets   # @capacitor/assets → android/app/src/main/res
 ## APK 받는 법 (폰에서 바로)
 
 1. 이 저장소의 **Releases → `latest`** 를 엽니다 (`https://github.com/silkmini9012-bit/prism-rush/releases/tag/latest`).
-2. `PrismRush-1.2.0-release.apk` 를 폰에서 다운로드합니다. (versionName은 `package.json`의 version, versionCode는 Actions 실행 번호)
+2. `PrismRush-1.3.0-release.apk` 를 폰에서 다운로드합니다. (versionName은 `package.json`의 version, versionCode는 Actions 실행 번호)
 3. 파일을 열고 "출처를 알 수 없는 앱 설치"를 허용합니다.
 
 `main`(그리고 `claude/**` 개발 브랜치)에 푸시할 때마다 GitHub Actions가 서명된 release/debug APK를 빌드해서 `latest` 릴리스를 새로 만듭니다. Actions 실행 결과의 artifact로도 받을 수 있습니다.
@@ -213,6 +214,42 @@ best, shards, 누적치, 업그레이드(항목별), 스트릭, 일일 기록, �
 
 개인정보 처리 초안은 [docs/PRIVACY.md](docs/PRIVACY.md)에 있습니다(수집 항목: 이메일, 닉네임, 점수).
 
+## 4단계 — 출시 품질 (v1.3.0)
+
+스토어 업로드 절차와 체크리스트는 **[docs/STORE.md](docs/STORE.md)**, 스토어 문구는 **[docs/STORE_COPY.md](docs/STORE_COPY.md)**에 있습니다. 스크린샷은 `docs/screenshots/`, 그래픽은 `store/`에 있습니다.
+
+### 첫 경험
+- **웰컴 보드:** 첫 판은 고정 시드 `welcome`으로 시작합니다. hp1 3행에 프리즘 1개가 발사기 바로 위에 있고, 모든 열에 블록이 2개 이상이라 빈 통로가 없습니다.
+- **튜토리얼 3단계:** 조준 → 발사 → 프리즘. 손가락 위치를 따라 맥동하는 링이 표시되고, 건너뛸 수 있습니다. 끝까지 하면 파편 30개를 주고, 건너뛰면 보상이 없습니다.
+- **첫 게임오버:** 0.6초 뒤 '다시'에 포커스가 가고, 배경을 한 번 탭해도 재시작합니다.
+
+### 손맛
+- **재질별 타격음:** 일반은 틱, 단단한 블록은 금속성 소리, 프리즘은 FM 유리음입니다.
+- **파괴 연출:** 색에 따라 음높이와 파편 수가 달라집니다.
+- **PERFECT:** 공 하나로 벽에 닿기 전 블록 3개를 부수면 테두리에 빛이 돌고 60ms 슬로모션이 걸립니다(시뮬 기준 판당 약 1.2회).
+- **HUD:** 다음 행 미리보기 띠(설정으로 끌 수 있음), 공 개수는 도트 12개 + ×N으로 표시합니다.
+- **자동 품질:** 3초 평균 45fps 미만이면 파티클·글로우 단계를 내립니다. 설정에서 수동으로 고를 수도 있습니다.
+- **접근성:** 색약 팔레트 2종(무료), 화면 흔들림 줄이기, 진동 3단계.
+- **사운드:** LV4부터 킥, LV7부터 리드 레이어가 들어옵니다. 게임오버 시 음악에 로우패스 필터가 내려가고, 일시정지 시 −8dB로 줄어듭니다.
+- **화면 전환:** 180ms 페이드 + 8px 슬라이드, 모달은 0.96→1 스케일입니다.
+- **레이아웃:** 가로 모드에서는 '세로로 돌려 주세요'를 띄우고 게임을 일시정지합니다. 360×640에서도 HUD가 겹치지 않습니다.
+- **업적 12종**을 프로필에 표시합니다.
+
+### 저장 스키마 v3
+키는 `prismrush.v3`이고, v2·v1 데이터도 그대로 불러옵니다. 추가된 필드:
+- `tutorialDone`, `tutorialRewarded`: 기존 플레이 기록이 있는 사용자는 튜토리얼을 건너뜁니다.
+- `records`: 최대 콤보, 최고 레벨, 프리즘·폭탄 누적, 퍼펙트 횟수.
+- `achievements`
+- `settings`: `haptics`가 0/1/2 단계가 되었고(기존 불리언에서 변환), `preview`, `quality`, `reduceShake`가 추가되었습니다.
+
+### 스토어 패키징
+- **아이콘:** 적응형 아이콘 + 모노크롬(테마) 아이콘을 모든 밀도로 만들었습니다. Play용 512 아이콘도 있습니다.
+- **스플래시:** Android 12 SplashScreen API를 사용합니다.
+- **그래픽:** 피처 그래픽 1024×500, 프로모션 그래픽 180×120.
+- **스크린샷:** 1080×1920 8장.
+- **CI:** AAB를 빌드하고, 다음을 자동 검사합니다. APK 8MB 이하, `.so` 0개(64bit·16KB 페이지 요건 충족), targetSdk 35 이상, 위험 권한 없음.
+- **법률 페이지:** 개인정보 처리방침과 이용약관을 한/영으로 `/privacy/`, `/terms/` 정적 페이지로 Pages에 배포하고, 설정에서 링크합니다.
+
 ## 구조
 
 ```
@@ -231,4 +268,5 @@ tools/        make-brand-assets.mjs, sim.ts, test-core.ts, e2e.cjs
 - **2단계 ✅ (v1.1.0)** 파편과 프리즘 랩, 오늘의 챌린지와 이모지 공유 카드, 스트릭·보호권·데일리 상자, 일일 미션, 테마 6종.
 - **2.5단계** 실제 플레이 데이터로 파편 수급과 비용 곡선 재조정, 공 스킨·트레일, 업적, 온라인 리더보드(시드별 점수 제출과 리플레이 검증 — 결정적 코어 덕분에 입력 로그만으로 재현 가능).
 - **3단계 ✅ (v1.2.0)** 계정(기기/Supabase), 클라우드 진행도 동기화, 검증된 리더보드(오늘/주간/전체), 오프라인 제출 큐.
-- **4단계** Play Store 패키징(AAB, Play App Signing, 고정 서명 키, 스토어 에셋), 리플레이 기반 서버 재검증(결정적 코어로 입력 로그를 재생), 친구 리더보드, iOS.
+- **4단계 ✅ (v1.3.0)** FTUE 튜토리얼과 웰컴 보드, 손맛 심화, 접근성, 자동 품질, 화면 전환, 스토어 자산, AAB.
+- **5단계** 고정 업로드 키와 Play App Signing으로 내부 테스트 트랙 배포, 리플레이 기반 서버 재검증(결정적 코어로 입력 로그 재생), 친구 리더보드, iOS.

@@ -180,6 +180,41 @@ function out(rel, png) {
   console.log(`wrote ${rel} (${(png.length / 1024).toFixed(0)} KB)`);
 }
 
+/** Monochrome (Android 13 themed icon) layer: white prism outline + facets on transparent. */
+function renderMono(size, logoScale) {
+  const buf = Buffer.alloc(size * size * 4);
+  const r = 0.52, px = 2 / size / logoScale;
+  const P = [0, 1, 2].map((i) => {
+    const a = -Math.PI / 2 + (i * Math.PI * 2) / 3;
+    return [Math.cos(a) * r, Math.sin(a) * r + r * 0.1];
+  });
+  const cy = r * 0.25;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const u = (((x + 0.5) / size) * 2 - 1) / logoScale, v = (((y + 0.5) / size) * 2 - 1) / logoScale;
+      const d = Math.min(segDist(u, v, ...P[0], ...P[1]), segDist(u, v, ...P[1], ...P[2]), segDist(u, v, ...P[2], ...P[0]));
+      const f = Math.min(segDist(u, v, ...P[0], 0, cy), segDist(u, v, ...P[1], 0, cy), segDist(u, v, ...P[2], 0, cy));
+      const lw = r * 0.09, fw = r * 0.035;
+      const a = Math.max(smooth(lw + px, lw - px, d), smooth(fw + px, fw - px, f) * 0.85);
+      const i = (y * size + x) * 4;
+      buf[i] = buf[i + 1] = buf[i + 2] = 255;
+      buf[i + 3] = Math.round(a * 255);
+    }
+  }
+  return encodePNG(size, size, buf);
+}
+
+const MIPMAPS = { ldpi: 81, mdpi: 108, hdpi: 162, xhdpi: 216, xxhdpi: 324, xxxhdpi: 432 };
+const RES = 'android/app/src/main/res';
+for (const [dpi, sz] of Object.entries(MIPMAPS)) out(`${RES}/mipmap-${dpi}/ic_launcher_monochrome.png`, renderMono(sz, 0.6));
+// Android 12+ splash: icon drawn inside a 240dp circle mask → keep the prism in the centre 2/3
+for (const [dpi, sz] of Object.entries({ mdpi: 288, hdpi: 432, xhdpi: 576, xxhdpi: 864, xxxhdpi: 1152 }))
+  out(`${RES}/drawable-${dpi}/splash_icon.png`, render(sz, { bg: false, logoScale: 0.5, transparent: true }));
+// Play Console hi-res icon (512×512, 32-bit PNG, full bleed — Play applies its own mask)
+out('store/icon-512.png', render(512, { bg: true, logoScale: 0.92 }));
+// sources for the feature / promo graphics (composited with text by tools/store/render-store.cjs)
+out('store/src/logo-transparent.png', render(900, { bg: false, logoScale: 0.95, transparent: true }));
+
 out('assets/icon-only.png', render(1024, { bg: true, logoScale: 0.92 }));
 // adaptive icon: Android masks to the centre ~66%, so keep the logo inside it
 out('assets/icon-foreground.png', render(1024, { bg: false, logoScale: 0.6, transparent: true }));
