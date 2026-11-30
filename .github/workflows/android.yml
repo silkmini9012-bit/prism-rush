@@ -1,0 +1,114 @@
+name: Android APK
+
+on:
+  push:
+    branches: [main, 'claude/**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      PRISM_VERSION_CODE: ${{ github.run_number }}
+      PRISM_VERSION_NAME: 1.0.${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install
+        run: npm ci
+
+      - name: Typecheck + core rule tests
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: Build web
+        run: npm run build
+
+      - name: Capacitor sync
+        run: npx cap sync android
+
+      - name: Signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          KS="$RUNNER_TEMP/prism-release.jks"
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "Using keystore from repository secrets"
+            echo "$KEYSTORE_B64" | base64 -d > "$KS"
+            {
+              echo "PRISM_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+              echo "PRISM_KEY_ALIAS=$KEY_ALIAS"
+              echo "PRISM_KEY_PASSWORD=${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
+            } >> "$GITHUB_ENV"
+          else
+            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret — signing with a throwaway key (APKs from different runs won't upgrade in place)."
+            PW="$(openssl rand -hex 16)"
+            echo "::add-mask::$PW"
+            keytool -genkeypair -v -keystore "$KS" -storetype PKCS12 -alias prism -keyalg RSA -keysize 2048 \
+              -validity 10000 -storepass "$PW" -keypass "$PW" -dname "CN=PRISM RUSH, O=silkmini, C=KR"
+            {
+              echo "PRISM_KEYSTORE_PASSWORD=$PW"
+              echo "PRISM_KEY_ALIAS=prism"
+              echo "PRISM_KEY_PASSWORD=$PW"
+            } >> "$GITHUB_ENV"
+          fi
+          echo "PRISM_KEYSTORE=$KS" >> "$GITHUB_ENV"
+
+      - name: Gradle assemble
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon --stacktrace assembleRelease assembleDebug
+
+      - name: Verify signatures
+        run: |
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          echo "apksigner from $BT"
+          "$BT/apksigner" verify --verbose --print-certs android/app/build/outputs/apk/release/app-release.apk
+          "$BT/apksigner" verify --verbose android/app/build/outputs/apk/debug/app-debug.apk
+          mkdir -p out
+          cp android/app/build/outputs/apk/release/app-release.apk "out/PrismRush-$PRISM_VERSION_NAME-release.apk"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "out/PrismRush-$PRISM_VERSION_NAME-debug.apk"
+          ls -la out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prism-rush-apk-${{ env.PRISM_VERSION_NAME }}
+          path: out/*.apk
+          if-no-files-found: error
+
+      - name: Publish to the "latest" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --cleanup-tag --yes || true
+          gh release create latest out/*.apk \
+            --target "$GITHUB_SHA" \
+            --title "PRISM RUSH $PRISM_VERSION_NAME (latest build)" \
+            --notes "Automatic build from \`${GITHUB_REF_NAME}\` @ ${GITHUB_SHA::7}. On your phone: download **PrismRush-$PRISM_VERSION_NAME-release.apk** and open it (allow installs from your browser)." \
+            --latest

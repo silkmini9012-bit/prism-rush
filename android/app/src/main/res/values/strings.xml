@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">PRISM RUSH</string>
+    <string name="title_activity_main">PRISM RUSH</string>
+    <string name="package_name">com.silkmini.prismrush</string>
+    <string name="custom_url_scheme">com.silkmini.prismrush</string>
+</resources>

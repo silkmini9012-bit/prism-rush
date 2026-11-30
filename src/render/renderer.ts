@@ -348,18 +348,16 @@ export class Renderer {
     const t = this.time;
     const cx = WORLD_W / 2, cy = 470;
     g.globalCompositeOperation = 'lighter';
-    // light beams fanning out of the prism
-    for (let i = 0; i < SPECTRUM.length; i++) {
-      const a = 0.25 + (i - 3) * 0.06 + Math.sin(t * 0.6) * 0.04;
+    // spectral starburst slowly rotating behind the prism
+    for (let i = 0; i < 8; i++) {
+      const a = t * 0.15 + (i * TAU) / 8;
       g.save();
-      g.translate(cx + 40, cy + 10);
+      g.translate(cx, cy + 20);
       g.rotate(a);
-      g.globalAlpha = 0.16;
-      g.drawImage(this.glowSpec[i]!, 0, -12, 520, 24);
+      g.globalAlpha = 0.22 + 0.08 * Math.sin(t * 1.7 + i);
+      g.drawImage(this.glowSpec[i % SPECTRUM.length]!, 60, -(i % 2 ? 7 : 12), 420, i % 2 ? 14 : 24);
       g.restore();
     }
-    g.globalAlpha = 0.5;
-    g.drawImage(this.glowWhite, -420, cy - 40, 560, 50);
     g.globalAlpha = 0.6 + 0.1 * Math.sin(t * 2);
     g.drawImage(this.glowBlue, cx - 260, cy - 260, 520, 520);
     g.globalCompositeOperation = 'source-over';
