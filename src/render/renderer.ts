@@ -79,6 +79,13 @@ export class Renderer {
   displayScore = 0;
   levelPulse = 0;
   private insets = { t: 0, r: 0, b: 0, l: 0 };
+  /** quarter-res background (base + drifting glows), refreshed every few frames: 1 full-screen pass instead of 3 */
+  private bg = document.createElement('canvas');
+  private bgFrame = 0;
+  private bgLevel = -1;
+  private fontCache = new Map<number, string>();
+  private bestStr = '';
+  private bestVal = -1;
 
   constructor(readonly canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext('2d', { alpha: false })!;
@@ -123,6 +130,9 @@ export class Renderer {
     this.ox = l * this.dpr + (aw - WORLD_W * this.scale) / 2;
     this.oy = t * this.dpr + (ah - WORLD_H * this.scale) / 2;
     this.blocks = bakeBlocks(BLOCK_SIZE, this.scale);
+    this.bg.width = Math.max(1, Math.ceil(this.canvas.width / 4));
+    this.bg.height = Math.max(1, Math.ceil(this.canvas.height / 4));
+    this.bgFrame = 0;
     this.ctx.font = SCORE_FONT;
     this.digitW = this.ctx.measureText('0').width;
   }
@@ -291,17 +301,29 @@ export class Renderer {
 
   private drawBackground(level: number): void {
     const g = this.ctx;
-    g.setTransform(1, 0, 0, 1, 0, 0);
-    g.fillStyle = BG;
-    g.fillRect(0, 0, this.canvas.width, this.canvas.height);
     const w = this.canvas.width, h = this.canvas.height, t = this.time;
-    // slow gradient shift: two huge tinted glows drifting
+    if (this.bgFrame-- <= 0 || level !== this.bgLevel) {
+      // slow gradient shift: two huge tinted glows drifting (baked at 1/4 res, every 4th frame)
+      this.bgFrame = 3;
+      this.bgLevel = level;
+      const b = this.bg.getContext('2d')!;
+      const bw = this.bg.width, bh = this.bg.height;
+      b.globalCompositeOperation = 'source-over';
+      b.globalAlpha = 1;
+      b.fillStyle = BG;
+      b.fillRect(0, 0, bw, bh);
+      b.globalCompositeOperation = 'lighter';
+      const big = Math.max(bw, bh) * 1.3;
+      b.globalAlpha = 0.22;
+      b.drawImage(this.glowBlue, bw * (0.25 + 0.2 * Math.sin(t * 0.07)) - big / 2, bh * (0.2 + 0.1 * Math.cos(t * 0.05)) - big / 2, big, big);
+      b.globalAlpha = 0.16 + Math.min(0.12, level * 0.01);
+      b.drawImage(this.glowViolet, bw * (0.8 + 0.15 * Math.cos(t * 0.06)) - big / 2, bh * (0.85 + 0.1 * Math.sin(t * 0.045)) - big / 2, big, big);
+    }
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.globalAlpha = 1;
+    g.globalCompositeOperation = 'source-over';
+    g.drawImage(this.bg, 0, 0, w, h);
     g.globalCompositeOperation = 'lighter';
-    const big = Math.max(w, h) * 1.3;
-    g.globalAlpha = 0.22;
-    g.drawImage(this.glowBlue, w * (0.25 + 0.2 * Math.sin(t * 0.07)) - big / 2, h * (0.2 + 0.1 * Math.cos(t * 0.05)) - big / 2, big, big);
-    g.globalAlpha = 0.16 + Math.min(0.12, level * 0.01);
-    g.drawImage(this.glowViolet, w * (0.8 + 0.15 * Math.cos(t * 0.06)) - big / 2, h * (0.85 + 0.1 * Math.sin(t * 0.045)) - big / 2, big, big);
     // dust
     this.worldTransform(false);
     for (let i = 0; i < DUST; i++) {
@@ -394,7 +416,7 @@ export class Renderer {
     const off = game.descendT > 0 ? -CELL * easeOutBack(game.descendT) : 0;
     const spriteW = (BLOCK_SIZE * this.scale + bs.pad * 2) * k;
     const padW = bs.pad * k;
-    g.font = `800 34px ${FONT}`;
+    g.font = this.font(34);
     g.textAlign = 'center';
     g.textBaseline = 'middle';
     for (let r = 0; r < GRID_ROWS; r++) {
@@ -417,7 +439,7 @@ export class Renderer {
         }
         if (b.maxHp > 1) {
           g.fillStyle = INK;
-          g.fillText(String(b.hp), x + BLOCK_SIZE / 2, y + BLOCK_SIZE / 2 + 2);
+          g.fillText(NUM[b.hp] ?? String(b.hp), x + BLOCK_SIZE / 2, y + BLOCK_SIZE / 2 + 2);
         }
         if (b.flash > 0) {
           // 1-frame-ish white flash on hit
@@ -470,28 +492,34 @@ export class Renderer {
     const g = this.ctx;
     g.globalCompositeOperation = 'lighter';
     g.lineCap = 'round';
+    // tapered trails, batched by segment index: 7 strokes per colour total instead of 7 per ball
+    for (let pass = 0; pass < 2; pass++) {
+      const temp = pass === 1;
+      g.strokeStyle = temp ? '#ffd2ff' : '#9fe8ff';
+      for (let i = 1; i < 8; i++) {
+        const f = i / 8;
+        g.globalAlpha = 0.08 + f * 0.4;
+        g.lineWidth = BALL_R * 1.8 * f;
+        g.beginPath();
+        let any = false;
+        for (const b of game.balls) {
+          if (!b.active || b.temp !== temp) continue;
+          const n = b.trailLen;
+          const k = i - (8 - n); // align newest segments across balls of different trail length
+          if (k < 1) continue;
+          const i0 = ((b.trailHead - n + k - 1 + 16) % 8) * 2;
+          const i1 = ((b.trailHead - n + k + 16) % 8) * 2;
+          g.moveTo(b.trail[i0]!, b.trail[i0 + 1]!);
+          g.lineTo(b.trail[i1]!, b.trail[i1 + 1]!);
+          any = true;
+        }
+        if (any) g.stroke();
+      }
+    }
+    g.globalAlpha = 0.9;
     for (const b of game.balls) {
       if (!b.active) continue;
       const x = b.px + (b.x - b.px) * alpha, y = b.py + (b.y - b.py) * alpha;
-      // tapered trail: oldest → newest, width and alpha grow toward the ball
-      const n = b.trailLen;
-      let lx = 0, ly = 0;
-      for (let i = 0; i < n; i++) {
-        const idx = ((b.trailHead - n + i + 8) % 8) * 2;
-        const tx = b.trail[idx]!, ty = b.trail[idx + 1]!;
-        if (i > 0) {
-          const f = i / n;
-          g.globalAlpha = 0.08 + f * 0.4;
-          g.lineWidth = BALL_R * 1.8 * f;
-          g.strokeStyle = b.temp ? '#ffd2ff' : '#9fe8ff';
-          g.beginPath();
-          g.moveTo(lx, ly);
-          g.lineTo(tx, ty);
-          g.stroke();
-        }
-        lx = tx; ly = ty;
-      }
-      g.globalAlpha = 0.9;
       g.drawImage(b.temp ? this.glowType[BlockType.Tough]! : this.glowType[BlockType.Normal]!, x - 34, y - 34, 68, 68);
     }
     g.globalAlpha = 1;
@@ -534,7 +562,7 @@ export class Renderer {
     g.textAlign = 'left';
     g.textBaseline = 'middle';
     g.fillStyle = INK;
-    g.fillText(`×${game.ownedBalls}`, x + 40, y + 18);
+    g.fillText(BALLS[game.ownedBalls] ?? '', x + 40, y + 18);
     // pressure pips: turns until the board is forced down
     g.textAlign = 'right';
     g.fillStyle = DIM;
@@ -617,7 +645,7 @@ export class Renderer {
       const age = 1 - f;
       const pop = p.big ? (age < 0.15 ? 0.6 + (age / 0.15) * 0.6 : 1.2 - Math.min(0.2, (age - 0.15) * 0.8)) : 1;
       g.globalAlpha = Math.min(1, f * 3);
-      g.font = `800 ${Math.round(p.size * pop)}px ${FONT}`;
+      g.font = this.font(Math.round(p.size * pop));
       if (p.big) {
         g.globalCompositeOperation = 'lighter';
         g.globalAlpha *= 0.5;
@@ -631,6 +659,15 @@ export class Renderer {
     g.globalAlpha = 1;
   }
 
+  private font(px: number): string {
+    let f = this.fontCache.get(px);
+    if (!f) {
+      f = `800 ${px}px ${FONT}`;
+      this.fontCache.set(px, f);
+    }
+    return f;
+  }
+
   private drawHud(game: Game, hud: HudInfo): void {
     const g = this.ctx;
     // odometer score
@@ -641,11 +678,16 @@ export class Renderer {
     g.textBaseline = 'middle';
     g.font = `600 22px ${FONT}`;
     g.fillStyle = DIM;
-    g.fillText(`${hud.bestLabel} ${Math.max(hud.best, game.score)}`, WORLD_W / 2, 128);
+    const bv = Math.max(hud.best, game.score);
+    if (bv !== this.bestVal) {
+      this.bestVal = bv;
+      this.bestStr = `${hud.bestLabel} ${bv}`;
+    }
+    g.fillText(this.bestStr, WORLD_W / 2, 128);
     // level, top-left
     const lp = this.levelPulse;
     g.textAlign = 'left';
-    g.font = `800 ${Math.round(30 * (1 + lp * 0.4))}px ${FONT}`;
+    g.font = this.font(Math.round(30 * (1 + lp * 0.4)));
     g.fillStyle = lp > 0 ? '#fff275' : INK;
     g.fillText(`${hud.levelLabel} ${game.level}`, 26, 62);
     const prog = game.rowsCleared % ROWS_PER_LEVEL;
@@ -695,6 +737,8 @@ export class Renderer {
 }
 
 const DIGITS = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
+const NUM: string[] = Array.from({ length: 256 }, (_, i) => String(i));
+const BALLS: string[] = Array.from({ length: 64 }, (_, i) => `×${i}`);
 
 function easeOutBack(t: number): number {
   // t goes 1 → 0 while descending; offset = -CELL * f(t)
