@@ -40,14 +40,18 @@ export function levelParams(level: number): LevelParams {
 
 /**
  * FTUE "welcome board": the very first run uses this fixed seed. Opening rows are hand-made:
- * hp1 only, one PRISM straight above the launcher, no straight shaft in any column — so the first
- * shot always breaks something and a centre shot always splits.
+ * hp1 only, one PRISM in the bottom row, no straight shaft in any column — so the first shot
+ * always breaks something, and aiming at the prism always splits.
  * Rows are listed in spawn order (row 0 ends up at the bottom of the opening stack).
  */
 export const WELCOME_SEED = 'welcome';
 const P = BlockType.Prism, N = BlockType.Normal, _ = -1;
+// v1.3.1: the prism moved off-centre (col 1). With it straight above the launcher the very first
+// shot split it and the tutorial's prism step closed before it could be read; now step 3 is a
+// deliberate aimed shot at the ring-marked prism. Every column still holds ≥ 2 blocks.
+export const WELCOME_PRISM_COL = 1;
 export const WELCOME_ROWS: readonly (readonly number[])[] = [
-  [N, N, _, P, _, N, N],
+  [N, P, _, N, _, N, N],
   [N, _, N, N, N, _, N],
   [_, N, N, _, N, N, _],
 ];

@@ -105,6 +105,11 @@ export class Progress {
     this.data.shardsEarned += n;
   }
 
+  /** Called for every destroyed block during a run; persisted at turn end / app hide. */
+  onBlockDestroyed(): void {
+    this.data.totalDestroyed++;
+  }
+
   // ───────────── first-run tutorial ─────────────
 
   /** First run ever (or tutorial never finished/skipped) → welcome board + tutorial. */
@@ -231,7 +236,9 @@ export class Progress {
     this.addShards(shards);
     const isBest = g.score > this.data.best;
     if (isBest) this.data.best = g.score;
-    this.data.totalDestroyed += g.destroyed;
+    // v1.3.1: blocks are counted live (onBlockDestroyed) so a run that never reaches game over
+    // (tab closed, app swiped away) still counts — no end-of-run addition here
+    void g.destroyed;
     const key = this.todayKey;
     let card = '';
     if (mode !== 'normal') {

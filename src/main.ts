@@ -65,7 +65,9 @@ const PERFECT_SLOWMO = 0.06;
 // ───── FTUE tutorial state ─────
 let tutStep = 0; // 0 = off, 1 aim, 2 release, 3 hit the prism
 let tutAimT = 0;
-let tutTurns = 0;
+let tut3Shown = 0;
+let tutFinishing = false;
+const TUT3_MIN_MS = 1500;
 /** debug-only (?debug=1): freeze sim + particles for store screenshots */
 let frozen = false;
 
@@ -123,6 +125,9 @@ function readInsets(): void {
   const root = document.documentElement.style;
   root.setProperty('--board-w', `${(WORLD_W * renderer.scale) / renderer.dpr}px`);
   root.setProperty('--board-h', `${(WORLD_H * renderer.scale) / renderer.dpr}px`);
+  renderer.toClient(0, 0, tmp);
+  root.setProperty('--board-left', `${tmp.x}px`);
+  root.setProperty('--board-top', `${tmp.y}px`);
 }
 window.addEventListener('resize', readInsets);
 readInsets();
@@ -257,7 +262,8 @@ function startRun(m: RunMode): void {
   hud.hint = tutorial ? '' : firstShot ? t('aimHint') : m === 'daily' ? t('dailyRun', { key: progress.todayKey }) : m === 'practice' ? t('practiceNote') : '';
   tutStep = tutorial ? 1 : 0;
   tutAimT = 0;
-  tutTurns = 0;
+  tutFinishing = false;
+  renderer.ring2.arrow = false;
   if (tutorial) {
     // card sits in the empty band between the welcome rows and the drag area
     renderer.toClient(0, 560, tmp);
@@ -317,22 +323,49 @@ function tutorialTick(dt: number): void {
     renderer.ring2.x = aimFinger.x;
     renderer.ring2.y = aimFinger.y;
   }
+  if (tutStep === 3 && !tutFinishing) pointAtPrism();
+}
+
+/** step 3 = "hit the prism": ring + arrow track the prism block (it moves when the board drops) */
+function pointAtPrism(): boolean {
+  const pr = game.grid.findIndex((b) => b.alive && b.type === BlockType.Prism);
+  if (pr < 0) return false;
+  renderer.ring2.active = true;
+  renderer.ring2.arrow = true;
+  renderer.ring2.x = (pr % 7) * 100 + 50;
+  renderer.ring2.y = 178 + Math.floor(pr / 7) * 100 + 50 + (game.descendT > 0 ? -100 * game.descendT : 0);
+  return true;
 }
 
 function tutorialFired(): void {
   if (tutStep === 1 || tutStep === 2) {
+    // steps advance only on real actions: aim (1) → fire (2) → prism split (3)
     tutStep = 3;
+    tut3Shown = performance.now();
     screens.showTutorial(3, t('tut3'));
-    // point the ring at the prism if it is still there
-    const pr = game.grid.findIndex((b) => b.alive && b.type === BlockType.Prism);
-    if (pr >= 0) { renderer.ring2.x = (pr % 7) * 100 + 50; renderer.ring2.y = 178 + Math.floor(pr / 7) * 100 + 50; } else renderer.ring2.active = false;
+    pointAtPrism();
   }
+}
+
+/** split seen → keep step 3 on screen ≥ 1.5 s, flash the ✓ line, then finish */
+function tutorialSplit(): void {
+  if (tutStep !== 3 || tutFinishing) return;
+  tutFinishing = true;
+  const wait = Math.max(0, TUT3_MIN_MS - (performance.now() - tut3Shown));
+  window.setTimeout(() => {
+    if (tutStep !== 3) return;
+    screens.showTutorial(3, `✓ ${t('tut3ok')}`);
+    renderer.ring2.active = false;
+    window.setTimeout(() => endTutorial(true), 1200);
+  }, wait);
 }
 
 function endTutorial(finished: boolean): void {
   if (!tutStep && !progress.needsTutorial) return;
   tutStep = 0;
+  tutFinishing = false;
   renderer.ring2.active = false;
+  renderer.ring2.arrow = false;
   screens.hideTutorial();
   const reward = progress.completeTutorial(finished);
   if (reward > 0) {
@@ -480,6 +513,7 @@ window.addEventListener('keydown', (e) => {
 });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
+    progress.persist();
     setPaused(true);
     audio.suspend();
   } else {
@@ -519,6 +553,7 @@ function handleEvents(): void {
         renderer.burst(e.x, e.y, e.kind, 0.8 + combo * 0.06);
         renderer.addTrauma(0.1 + combo * 0.02);
         renderer.popup(e.x, e.y - 10, `+${e.v}`, TYPE_CSS[e.kind], 26, 0.6);
+        progress.onBlockDestroyed();
         if (game.destroyed % 5 === 0) checkMissionsLive();
         if (hitstopCool <= 0) {
           hitstop = Math.max(hitstop, HITSTOP_MIN + ((combo - 1) / (COMBO_MAX - 1)) * (HITSTOP_MAX - HITSTOP_MIN));
@@ -547,7 +582,7 @@ function handleEvents(): void {
       case Ev.PrismSplit:
         audio.refract();
         renderer.refractFlash(e.x, e.y);
-        if (tutStep === 3) endTutorial(true);
+        tutorialSplit();
         break;
       case Ev.Perfect:
         // PERFECT: edge light sweep + 60 ms slow-mo
@@ -589,7 +624,7 @@ function handleEvents(): void {
         break;
       case Ev.TurnEnd:
         audio.setIntensity(game.level, 0);
-        if (tutStep === 3 && ++tutTurns >= 4) endTutorial(true); // kept missing the prism: don't nag forever
+        progress.persist(); // live counters (blocks broken) survive a closed tab
         checkMissionsLive();
         sidesDirty = true;
         break;
@@ -632,6 +667,7 @@ if (debug) {
     get account() { return account; },
     quality,
     get tutStep() { return tutStep; },
+    get tutText() { return document.querySelector('[data-testid=tut-text]')?.textContent ?? ''; },
     set freeze(v: boolean) { frozen = v; },
   };
 }
@@ -647,7 +683,8 @@ function frame(now: number): void {
     // auto quality: 3 s windows of real frame time during play
     if (quality.tick(realDt)) {
       renderer.quality = quality.level;
-      screens.toast(t('qualityLowered'), 2200);
+      // once per session, in the HUD corner — never over the board or the launcher
+      if (quality.announce()) screens.notice(t('qualityLowered'), 3200);
     }
   }
 

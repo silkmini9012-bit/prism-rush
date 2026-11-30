@@ -308,3 +308,9 @@ body { user-select: none; -webkit-user-select: none; touch-action: none; }
 
 .legal { display: flex; gap: 16px; justify-content: center; margin-top: 8px; }
 .legal-link { color: var(--dim); font-size: 13px; min-height: 44px; display: inline-flex; align-items: center; }
+
+/* v1.3.1: quality notice lives in the HUD band (world y ≈ 96–140, left), not over the board */
+.screen.notice { inset: auto; display: block; position: absolute; padding: 6px 10px; z-index: 7; pointer-events: none;
+  left: calc(var(--board-left, 0px) + 8px); top: calc(var(--board-top, 0px) + var(--board-h, 1300px) * 0.074);
+  max-width: calc(var(--board-w, 360px) * 0.44); font-size: 11px; line-height: 1.3; font-weight: 600; text-align: left;
+  background: rgba(12, 18, 46, .88); border: 1px solid var(--line); border-radius: 10px; color: var(--dim); }

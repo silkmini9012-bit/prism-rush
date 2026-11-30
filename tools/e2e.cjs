@@ -302,7 +302,20 @@ async function forceGameOver(page) {
     ok('S4 ring follows the finger', (await fp.evaluate(() => Math.abs(window.__prism.renderer.ring2.y - 520) < 200)));
     await fp.screenshot({ path: `${OUT}/9-tutorial.png` });
     await fp.mouse.up();
-    await fp.waitForTimeout(150);
+    // v1.3.1: the centre shot breaks a block but the prism step must stay readable and wait for a real split
+    await fp.waitForTimeout(1200);
+    const mid = await fp.evaluate(() => ({ step: window.__prism.tutStep, text: window.__prism.tutText, arrow: window.__prism.renderer.ring2.arrow, ring: window.__prism.renderer.ring2.active, done: window.__prism.progress.data.tutorialDone, d: window.__prism.game.destroyed }));
+    ok('v131 tutorial: after the first shot step 3 stays on screen (≥1.2 s), first block broken', mid.step === 3 && /prism/i.test(mid.text) && !mid.done && mid.d >= 1, JSON.stringify(mid));
+    ok('v131 tutorial: prism step marks the block with pulse ring + arrow', mid.ring && mid.arrow);
+    await fp.waitForFunction(() => window.__prism.game.canFire(), null, { timeout: 30000 });
+    await fp.waitForTimeout(1500);
+    ok('v131 tutorial: step 3 does not auto-advance without a split (still step 3 after the turn)', (await fp.evaluate(() => window.__prism.tutStep)) === 3 && (await fp.locator('.tutorial').isVisible()));
+    await fp.screenshot({ path: `${OUT}/9b-tutorial-prism.png` });
+    // aim at the ring-marked prism
+    const target = await fp.evaluate(() => { const o = { x: 0, y: 0 }; const r = window.__prism.renderer; r.toClient(r.ring2.x, r.ring2.y, o); return o; });
+    await drag(fp, 195, 720, target.x, target.y);
+    await fp.waitForFunction(() => /✓/.test(window.__prism.tutText), null, { timeout: 15000 });
+    ok('v131 tutorial: the split shows the ✓ confirmation line', /✓/.test(await fp.evaluate(() => window.__prism.tutText)));
     await fp.waitForFunction(() => window.__prism.progress.data.tutorialDone, null, { timeout: 15000 });
     const ft = await fp.evaluate(() => ({ d: window.__prism.game.destroyed, p: window.__prism.game.prismsDestroyed, t: window.__prism.game.elapsed, s: window.__prism.progress.data.shards, r: window.__prism.progress.data.tutorialRewarded }));
     ok('S4 first break + first split well inside 45 s', ft.d >= 1 && ft.p >= 1 && ft.t < 45, JSON.stringify(ft));
@@ -344,19 +357,34 @@ async function forceGameOver(page) {
     // BGM layers by level band
     const layers = await fp.evaluate(() => { const a = window.__prism.audio; a.setIntensity(4, 0); const l4 = a.layerState; a.setIntensity(7, 0); const l7 = a.layerState; a.setIntensity(1, 0); return { l4, l7 }; });
     ok('S4 BGM: kick layer from LV4, lead layer from LV7', layers.l4[4] === 1 && layers.l4[5] === 0 && layers.l7[5] === 1);
-    // auto quality under real CPU throttling (CDP)
+    // auto quality under real CPU throttling (CDP): v1.3.1 rules — no judgement in the first 15 s of
+    // play, 5 consecutive low seconds, notice once, placed in the HUD corner (not over the board)
+    await fp.evaluate(() => { window.__notices = 0; new MutationObserver(() => { const n = document.querySelector('[data-testid=notice]'); if (n && n.classList.contains('entering')) window.__notices++; }).observe(document.querySelector('[data-testid=notice]'), { attributes: true }); });
     const cdp = await fctx.newCDPSession(fp);
     await cdp.send('Emulation.setCPUThrottlingRate', { rate: 24 });
     const q0 = await fp.evaluate(() => window.__prism.renderer.quality);
-    for (let i = 0; i < 3; i++) {
-      await fp.waitForFunction(() => window.__prism.game.canFire() || window.__prism.state !== 'play', null, { timeout: 60000 });
+    const deadline = Date.now() + 90_000;
+    let i = 0;
+    while (Date.now() < deadline && (await fp.evaluate(() => window.__prism.renderer.quality)) === 2) {
+      await fp.waitForFunction(() => window.__prism.game.canFire() || window.__prism.state !== 'play' || window.__prism.renderer.quality < 2, null, { timeout: 60000 });
       if ((await fp.evaluate(() => window.__prism.state)) !== 'play') break;
-      await drag(fp, 195, 700, 120 + i * 60, 330);
+      if ((await fp.evaluate(() => window.__prism.renderer.quality)) < 2) break;
+      await fp.evaluate(() => { const g = window.__prism.game; for (let c = 0; c < 7; c++) { const b = g.cell(8, c); b.alive = false; } g.pressure = 3; });
+      await drag(fp, 195, 700, 120 + (i++ % 4) * 50, 330);
     }
-    await fp.waitForFunction(() => window.__prism.renderer.quality < 2 || window.__prism.state !== 'play', null, { timeout: 20000 }).catch(() => undefined);
-    const q1 = await fp.evaluate(() => window.__prism.renderer.quality);
+    const q1 = await fp.evaluate(() => ({ q: window.__prism.renderer.quality, played: window.__prism.quality.playSeconds }));
+    await fp.waitForTimeout(300);
+    const note = await fp.evaluate(() => {
+      const n = document.querySelector('[data-testid=notice]'); const r = n.getBoundingClientRect();
+      const R = window.__prism.renderer, a = { x: 0, y: 0 }, b = { x: 0, y: 0 };
+      R.toClient(0, 170, a); R.toClient(700, 1300, b); // board top wall → bottom of the launcher area
+      return { text: n.textContent, visible: !n.classList.contains('hidden'), overBoard: r.bottom > a.y + 1 && r.top < b.y, rect: [r.left, r.top, r.right, r.bottom], boardTop: a.y };
+    });
     await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
-    ok('S4 auto quality steps down when fps < 45 for 3 s (CPU ×24 throttle)', q0 === 2 && q1 < 2, `q0=${q0} q1=${q1}`);
+    ok('v131 auto quality: steps down only after ≥15 s of play + 5 low seconds (CPU ×24)', q0 === 2 && q1.q < 2 && q1.played >= 20, JSON.stringify(q1));
+    ok('v131 quality notice: shown, in the HUD corner — not over the board or launcher', note.visible && !note.overBoard, JSON.stringify(note));
+    ok('v131 quality notice: exact English copy', note.text === 'Graphics lowered automatically for smoother play', note.text);
+    ok('v131 quality notice: once per session', (await fp.evaluate(() => window.__notices)) === 1 && (await fp.evaluate(() => window.__prism.quality.announce())) === false);
     // first game over → retry focused after 0.6 s, backdrop tap restarts
     await forceGameOver(fp);
     await fp.waitForTimeout(750);
@@ -437,6 +465,42 @@ async function forceGameOver(page) {
     const href = await gp.locator('[data-testid=legal-privacy]').getAttribute('href');
     ok('S4 settings link to the privacy policy (ko)', href === 'https://silkmini9012-bit.github.io/prism-rush/privacy/?lang=ko', href || '');
     await gctx.close();
+  }
+
+  // ───────────── v1.3.1: blocks-broken counter + profile best ─────────────
+  {
+    const bctx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'ko-KR' });
+    await bctx.addInitScript(() => { if (!sessionStorage.getItem('b')) { sessionStorage.setItem('b', '1'); localStorage.setItem('prismrush.v2', JSON.stringify({ v: 2, best: 0, plays: 1, totalDestroyed: 7 })); } });
+    const bp = await bctx.newPage(); watch(bp, 'blocks');
+    await bp.goto(URL); await bp.waitForTimeout(1300);
+    if (await bp.locator('[data-testid=claim]').isVisible()) await bp.click('[data-testid=claim]');
+    ok('v131 v2 save → v3 keeps the blocks-broken total (7)', (await bp.evaluate(() => window.__prism.progress.data.totalDestroyed)) === 7);
+    let sum = 7;
+    for (let run = 0; run < 3; run++) {
+      await bp.click('[data-testid=play]'); await bp.waitForTimeout(300);
+      for (let k = 0; k < 2; k++) {
+        await bp.waitForFunction(() => window.__prism.game.canFire(), null, { timeout: 30000 });
+        await drag(bp, 195, 700, 100 + k * 150, 330);
+      }
+      await forceGameOver(bp);
+      sum += await bp.evaluate(() => window.__prism.game.destroyed);
+      await bp.getByRole('button', { name: '홈' }).click(); await bp.waitForTimeout(400);
+    }
+    const line = (await bp.locator('.title-stats').textContent()) || '';
+    ok('v131 title "부순 블록" = sum of blocks broken over 3 runs (+ migrated 7)', line.includes(`부순 블록 ${sum.toLocaleString()}`) && sum > 7, `${line} vs ${sum}`);
+    const best = await bp.evaluate(() => window.__prism.progress.data.best);
+    await bp.click('[data-testid=account]'); await bp.waitForTimeout(300);
+    ok('v131 profile "최고점" shows the best after game over', best > 0 && ((await bp.locator('[data-testid=stat-best]').textContent()) || '').replace(/\D/g, '') === String(best));
+    await bp.getByRole('button', { name: '닫기' }).last().click();
+    // a run that never reaches game over (tab closed mid-run) still counts
+    await bp.click('[data-testid=play]'); await bp.waitForTimeout(300);
+    await bp.waitForFunction(() => window.__prism.game.canFire(), null, { timeout: 30000 });
+    await drag(bp, 195, 700, 140, 330);
+    await bp.waitForFunction(() => window.__prism.game.canFire(), null, { timeout: 30000 });
+    const mid = await bp.evaluate(() => window.__prism.game.destroyed);
+    await bp.reload(); await bp.waitForTimeout(1300);
+    ok('v131 blocks broken in an unfinished run survive a reload', (await bp.evaluate(() => window.__prism.progress.data.totalDestroyed)) === sum + mid && mid > 0, `${sum}+${mid}`);
+    await bctx.close();
   }
 
   // P0-3: desktop side panel shows run stats, not the seed (no ?debug)

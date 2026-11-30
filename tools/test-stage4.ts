@@ -3,12 +3,12 @@
 import { Game } from '../src/core/game';
 import { COLS, GRID_ROWS, PERFECT_CHAIN } from '../src/core/constants';
 import { BlockType, Ev, Phase } from '../src/core/types';
-import { WELCOME_ROWS, WELCOME_SEED, generateRow } from '../src/core/generator';
+import { WELCOME_PRISM_COL, WELCOME_ROWS, WELCOME_SEED, generateRow } from '../src/core/generator';
 import { defaultSave, migrate } from '../src/core/save';
 import { mergeProgress } from '../src/core/sync';
 import { achievementStates, ACHIEVEMENTS, newlyUnlocked } from '../src/core/achievements';
 import { isThemeUnlocked, THEME_RULES } from '../src/core/meta';
-import { QualityGovernor, QUALITY_WINDOW_S } from '../src/core/quality';
+import { QualityGovernor, QUALITY_GRACE_S } from '../src/core/quality';
 
 let passed = 0;
 function check(name: string, cond: boolean, info = ''): void {
@@ -42,14 +42,17 @@ function runTurn(g: Game): Map<Ev, number> {
     if (b.type !== BlockType.Prism && b.type !== BlockType.Normal) maxHp = 99;
   }
   check('welcome: exactly 3 rows, hp1 only, one prism', g.lowestRow() === 2 && maxHp === 1 && prisms === 1 && blocks === WELCOME_ROWS.flat().filter((x) => x >= 0).length);
-  check('welcome: prism sits straight above the launcher (bottom row, centre)', g.cell(2, 3).type === BlockType.Prism && g.cell(2, 3).alive);
+  check('welcome: prism sits in the bottom row, off-centre (col 1) so step 3 is a real aimed shot', g.cell(2, WELCOME_PRISM_COL).type === BlockType.Prism && WELCOME_PRISM_COL !== 3);
   let colOk = true;
   for (let c = 0; c < COLS; c++) { let n = 0; for (let r = 0; r < 3; r++) if (g.cell(r, c).alive) n++; if (n < 2) colOk = false; }
   check('welcome: no straight shaft (every column has ≥2 blocks)', colOk);
   const h = new Game(); h.reset(WELCOME_SEED);
   h.fire(0, -1);
   const ev = runTurn(h);
-  check('welcome: centre shot → first break + first prism split in one turn', h.destroyed >= 1 && (ev.get(Ev.PrismSplit) ?? 0) >= 1);
+  check('welcome: the natural first (centre) shot breaks a block but does NOT split — tutorial step 3 stays to read', h.destroyed >= 1 && (ev.get(Ev.PrismSplit) ?? 0) === 0);
+  const aimed = new Game(); aimed.reset(WELCOME_SEED);
+  aimed.fire(WELCOME_PRISM_COL * 100 + 50 - 350, 178 + 2 * 100 + 50 - 1212);
+  check('welcome: aiming at the prism splits on that shot', (runTurn(aimed).get(Ev.PrismSplit) ?? 0) >= 1);
   let whiffs = 0, splits = 0, simSecs = 0;
   for (let deg = 12; deg <= 168; deg += 4) {
     const k = new Game(); k.reset(WELCOME_SEED);
@@ -62,14 +65,19 @@ function runTurn(g: Game): Map<Ev, number> {
   check('welcome: every first-shot angle breaks ≥1 block', whiffs === 0, `${whiffs} whiffs`);
   check('welcome: first turn resolves well inside 45 s at every angle', simSecs < 30, `${simSecs.toFixed(1)}s`);
   // a player who keeps aiming at the prism splits within a few turns (≤45 s incl. 4 s/turn aim time)
+  // tutorial flow: centre shot first, then aim at the ring-marked prism → split well within 45 s
   const p = new Game(); p.reset(WELCOME_SEED);
-  let t = 0, split = false;
-  for (let turn = 0; turn < 6 && !split && p.phase !== Phase.Over; turn++) {
-    p.fire(0.02, -1); t += 4;
-    const e = runTurn(p); t += 0;
-    if ((e.get(Ev.PrismSplit) ?? 0) > 0) split = true;
+  let t = 4;
+  p.fire(0.02, -1); runTurn(p);
+  let split = false;
+  for (let turn = 0; turn < 4 && !split && p.phase !== Phase.Over; turn++) {
+    t += 4;
+    const i = p.grid.findIndex((b) => b.alive && b.type === BlockType.Prism);
+    if (i < 0) break;
+    p.fire((i % COLS) * 100 + 50 - 350, 178 + Math.floor(i / COLS) * 100 + 50 - 1212);
+    if ((runTurn(p).get(Ev.PrismSplit) ?? 0) > 0) split = true;
   }
-  check('welcome: first split happens within 45 s', split && t + p.elapsed < 45);
+  check('welcome: first split happens within 45 s (centre shot, then aim at the prism)', split && t + p.elapsed < 45, `t=${t + p.elapsed}`);
   check('welcome: later rows come from the normal generator', (() => { const o = new Int8Array(COLS), hp = new Uint8Array(COLS); generateRow(WELCOME_SEED, 5, 1, o, hp); return o.some((x) => x >= 0); })());
 }
 
@@ -156,25 +164,30 @@ function runTurn(g: Game): Map<Ev, number> {
   check('a11y: both colour-blind palettes are free', isThemeUnlocked('cbDeut', st) && isThemeUnlocked('cbTrit', st) && THEME_RULES.length === 8);
 }
 
-// ───────────── quality governor ─────────────
+// ───────────── quality governor (v1.3.1 rules) ─────────────
 {
+  const run = (q: QualityGovernor, secs: number, fps: number): number => {
+    let changed = 0;
+    for (let i = 0, n = Math.round(secs * fps); i < n; i++) if (q.tick(1 / fps)) changed++;
+    return changed;
+  };
   const q = new QualityGovernor();
-  for (let i = 0; i < 60 * QUALITY_WINDOW_S + 2; i++) q.tick(1 / 60);
-  check('quality: 60 fps keeps high', q.level === 2);
-  let changed = 0;
-  for (let i = 0; i < 40 * QUALITY_WINDOW_S + 2; i++) if (q.tick(1 / 40)) changed++;
-  check('quality: 3 s below 45 fps → one step down', q.level === 1 && changed === 1);
-  for (let i = 0; i < 40 * QUALITY_WINDOW_S * 3; i++) q.tick(1 / 40);
+  check('quality: 15 s grace — even 20 fps is not judged', run(q, QUALITY_GRACE_S - 0.1, 20) === 0 && q.level === 2);
+  check('quality: 4 s of low fps after the grace is not enough', run(q, 4.1, 30) === 0 && q.level === 2);
+  check('quality: a good second resets the low streak', run(q, 1.5, 60) === 0 && run(q, 4.1, 30) === 0 && q.level === 2);
+  check('quality: 5 consecutive low seconds → one step down', run(q, 1.2, 30) === 1 && q.level === 1);
+  run(q, 30, 20);
   check('quality: floors at low', q.level === 0 && q.particleScale === 0.25);
-  q.tick(2);
-  q.setMode('medium');
-  for (let i = 0; i < 20 * 10; i++) q.tick(1 / 20);
-  check('quality: manual setting is never auto-changed', q.level === 1 && q.forced === 1);
-  q.setMode('auto');
-  check('quality: back to auto resets to high', q.level === 2 && q.forced === null);
+  check('quality: announce() true only once per session', q.announce() === true && q.announce() === false);
+  const h = new QualityGovernor();
+  check('quality: 60 fps for a minute keeps high', run(h, 60, 60) === 0 && h.level === 2);
+  h.setMode('medium');
+  check('quality: manual setting is never auto-changed', run(h, 60, 15) === 0 && h.level === 1 && h.forced === 1);
+  h.setMode('auto');
+  check('quality: back to auto resets to high', h.level === 2 && h.forced === null);
   const s2 = new QualityGovernor();
-  for (let i = 0; i < 10; i++) s2.tick(1.5);
-  check('quality: stalls (tab switch) are ignored', s2.level === 2);
+  for (let i = 0; i < 40; i++) s2.tick(1.5);
+  check('quality: stalls (tab switch) are ignored', s2.level === 2 && s2.playSeconds === 0);
 }
 
 console.log(`\n${passed} stage-4 checks passed`);

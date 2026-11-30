@@ -164,7 +164,8 @@ const en = {
   deletedToast: 'Account deleted',
   tut1: 'Drag anywhere to aim',
   tut2: 'Release to fire!',
-  tut3: 'Hit the prism — your ball splits in two',
+  tut3: 'Aim at the glowing prism — your ball splits in two',
+  tut3ok: 'Split! Prism balls are free extras',
   tutSkip: 'Skip',
   tutStep: '{n}/3',
   tutDone: 'Tutorial complete! +{n} SHARD',
@@ -235,7 +236,7 @@ const ko: Dict = {
   shareText: 'PRISM RUSH에서 {score}점 (레벨 {level}) 달성! 이길 수 있어?',
   copied: '클립보드에 복사했어요',
   aimHint: '드래그로 조준 · 손을 떼면 발사',
-  combo: 'COMBO',
+  combo: '콤보',
   levelUp: '레벨 {level}',
   rowClear: '줄 클리어',
   boardClear: '보드 클리어',
@@ -248,7 +249,7 @@ const ko: Dict = {
   labTitle: '프리즘 랩',
   shards: '파편',
   owned: '보유 {n}',
-  maxed: 'MAX',
+  maxed: '최대',
   cost: '{n}',
   u_startBalls: '시작 공',
   u_startBalls_fx: '공 {n}개로 시작',
@@ -373,15 +374,16 @@ const ko: Dict = {
   deletedToast: '계정을 삭제했어요',
   tut1: '화면 아무 곳이나 드래그해 조준하세요',
   tut2: '손을 떼면 발사!',
-  tut3: '프리즘에 맞히면 공이 둘로 갈라져요',
+  tut3: '빛나는 프리즘을 겨냥해 맞혀 보세요 — 공이 둘로 갈라져요',
+  tut3ok: '갈라졌다! 프리즘이 만든 공은 보너스예요',
   tutSkip: '건너뛰기',
   tutStep: '{n}/3',
   tutDone: '튜토리얼 완료! 파편 +{n}',
-  perfect: 'PERFECT',
+  perfect: '퍼펙트',
   preview: '다음 행 미리보기',
   quality: '그래픽',
   q_auto: '자동', q_high: '높음', q_medium: '중간', q_low: '낮음',
-  qualityLowered: '부드러운 플레이를 위해 그래픽을 자동으로 낮췄어요',
+  qualityLowered: '부드러운 플레이를 위해 그래픽 품질을 자동으로 낮췄어요',
   reduceShake: '화면 흔들림 줄이기',
   h_0: '끔', h_1: '약', h_2: '강',
   accessibility: '접근성',
@@ -420,6 +422,9 @@ export const lang: 'ko' | 'en' = (navigator.language || 'en').toLowerCase().star
 const dict: Dict = lang === 'ko' ? ko : en;
 
 export type StrKey = keyof Dict;
+
+/** both dictionaries, for tests (tools/test-v131.ts checks ko for untranslated English) */
+export const DICTS = { en, ko } as const;
 
 export function t(key: keyof Dict, vars?: Record<string, string | number>): string {
   let s = dict[key];

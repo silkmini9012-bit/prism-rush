@@ -92,7 +92,7 @@ export class Renderer {
   /** next-row preview strip on/off (settings) */
   showPreview = true;
   /** FTUE: pulsing ring at a world point (finger or suggested aim) */
-  readonly ring2 = { active: false, x: 0, y: 0 };
+  readonly ring2 = { active: false, x: 0, y: 0, arrow: false };
   private sweepT = 0;
   /** blocks hidden after the game-over shatter */
   hideBlocks = false;
@@ -739,6 +739,24 @@ export class Renderer {
     }
     g.globalAlpha = 0.5 + 0.3 * Math.sin(this.time * 8);
     g.drawImage(this.glowAccent, this.ring2.x - 40, this.ring2.y - 40, 80, 80);
+    if (this.ring2.arrow) {
+      // bobbing arrow under the target block, pointing up at it (the side the ball comes from)
+      const bob = Math.sin(this.time * 6) * 8;
+      const ax = this.ring2.x, ay = this.ring2.y + 92 + bob;
+      g.globalCompositeOperation = 'source-over';
+      g.globalAlpha = 0.95;
+      g.fillStyle = LIVE.accent;
+      g.beginPath();
+      g.moveTo(ax, ay - 22);
+      g.lineTo(ax + 18, ay);
+      g.lineTo(ax + 7, ay);
+      g.lineTo(ax + 7, ay + 22);
+      g.lineTo(ax - 7, ay + 22);
+      g.lineTo(ax - 7, ay);
+      g.lineTo(ax - 18, ay);
+      g.closePath();
+      g.fill();
+    }
     g.globalAlpha = 1;
     g.globalCompositeOperation = 'source-over';
   }

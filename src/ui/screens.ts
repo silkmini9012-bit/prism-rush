@@ -160,6 +160,8 @@ export class Screens {
   private tutStep: HTMLElement;
   private retryBtn!: HTMLButtonElement;
   private veil: HTMLElement;
+  private noticeEl: HTMLElement;
+  private noticeTimer = 0;
   private countRaf = 0;
   private toastTimer = 0;
   private labView: (() => LabView) | null = null;
@@ -314,9 +316,12 @@ export class Screens {
     rot.dataset.testid = 'rotate';
     rot.append(el('div', 'rotate-icon'), el('div', 'rotate-text', t('rotate')));
 
+    this.noticeEl = el('div', 'screen notice hidden');
+    this.noticeEl.dataset.testid = 'notice';
+
     // canvas mode-switch veil: 180 ms fade
     this.veil = el('div', 'veil');
-    root.append(this.veil, this.tutorial, rot, this.splash, this.title, this.sideL, this.sideR, this.pauseBtn, this.pause, this.over, this.reviveEl,
+    root.append(this.veil, this.tutorial, this.noticeEl, rot, this.splash, this.title, this.sideL, this.sideR, this.pauseBtn, this.pause, this.over, this.reviveEl,
       this.lab, this.chest, this.shareEl, this.settings, this.toastEl);
   }
 
@@ -679,6 +684,14 @@ export class Screens {
       grid.append(b);
     }
     this.settingsBody.append(grid);
+  }
+
+  /** small notice in the HUD corner (top-left of the board's HUD band): never covers board/launcher */
+  notice(msg: string, ms = 3000): void {
+    this.noticeEl.textContent = msg;
+    show(this.noticeEl);
+    window.clearTimeout(this.noticeTimer);
+    this.noticeTimer = window.setTimeout(() => hide(this.noticeEl), ms);
   }
 
   toast(msg: string, ms = 1800): void {
