@@ -1,0 +1,15 @@
+# PRISM RUSH — invariants for anyone (human or agent) editing this repo
+
+## Hard rules
+- **No `shadowBlur` in any per-frame code path.** Glow = pre-baked sprites (`src/render/sprites.ts`, bake time only) drawn with `globalCompositeOperation = 'lighter'`.
+- **No allocation in the hot loop** (`Game.step`, `Renderer.draw/update`, event handling): no `new`, no array/object literals, no closures, no string formatting per frame. Use the pools (`ParticlePool`, `Game.balls`, `Game.events`) and cached strings (`NUM`, `BALLS`, font cache).
+- **`src/core` must not import from render/audio/ui/platform or touch DOM/window.** It runs headless in Node (`npm test`, `npm run sim`).
+- Physics is fixed-step 120 Hz (`PHYS_DT`) with render interpolation; frame dt is capped at 33 ms. Never step physics with a variable dt.
+- Row generation must stay deterministic for a given `(seed, rowNumber, level)` (daily challenge depends on it). Don't use `Math.random` in `src/core`.
+- Particle cap 600, active ball cap 48, DPR cap 2.
+- No external image/sound/font files: art via canvas, sound via WebAudio oscillators/noise.
+- All user-facing strings live in `src/ui/i18n.ts` (en + ko).
+- Capacitor plugins allowed: haptics, share, splash-screen, status-bar. Nothing else.
+
+## Before committing
+`npm run typecheck && npm test && npm run build` must pass. Tuning changes → run `npm run sim` and note the result in the commit message.

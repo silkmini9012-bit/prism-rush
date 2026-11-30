@@ -1,0 +1,32 @@
+import { BlockType } from '../core/types';
+
+export const BG = '#070b1e';
+export const BG2 = '#0d1433';
+export const INK = '#eaf4ff';
+export const DIM = 'rgba(190,210,255,0.55)';
+export const DANGER = '#ff3b6b';
+
+/** neon colour per block type, as [r,g,b] */
+export const TYPE_RGB: Record<BlockType, [number, number, number]> = {
+  [BlockType.Normal]: [64, 236, 255],
+  [BlockType.Tough]: [196, 92, 255],
+  [BlockType.Bomb]: [255, 140, 50],
+  [BlockType.Split]: [120, 255, 140],
+  [BlockType.Prism]: [255, 255, 255],
+};
+
+export function rgba(c: readonly [number, number, number], a: number): string {
+  return `rgba(${c[0]},${c[1]},${c[2]},${a})`;
+}
+
+/** Pre-built colour strings so the hot loop never formats strings. */
+export const TYPE_CSS: Record<BlockType, string> = {
+  [BlockType.Normal]: rgba(TYPE_RGB[BlockType.Normal], 1),
+  [BlockType.Tough]: rgba(TYPE_RGB[BlockType.Tough], 1),
+  [BlockType.Bomb]: rgba(TYPE_RGB[BlockType.Bomb], 1),
+  [BlockType.Split]: rgba(TYPE_RGB[BlockType.Split], 1),
+  [BlockType.Prism]: rgba(TYPE_RGB[BlockType.Prism], 1),
+};
+
+/** rainbow used for prism shards / rays */
+export const SPECTRUM = ['#ff4f7b', '#ffb347', '#fff275', '#6dff9e', '#4fd8ff', '#8a7dff', '#ff6bf0'];

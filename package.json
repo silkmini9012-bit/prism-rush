@@ -1,0 +1,30 @@
+{
+  "name": "prism-rush",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "preview": "vite preview",
+    "brand": "node tools/make-brand-assets.mjs",
+    "assets": "npx -y @capacitor/assets@3.0.5 generate --android --iconBackgroundColor '#070b1e' --iconBackgroundColorDark '#070b1e' --splashBackgroundColor '#070b1e' --splashBackgroundColorDark '#070b1e'",
+    "cap:sync": "npm run build && npx cap sync android",
+    "sim": "esbuild tools/sim.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/sim.mjs --log-level=warning && node node_modules/.cache/sim.mjs",
+    "test": "esbuild tools/test-core.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/test-core.mjs --log-level=warning && node node_modules/.cache/test-core.mjs"
+  },
+  "dependencies": {
+    "@capacitor/android": "^7.6.11",
+    "@capacitor/core": "^7.6.11",
+    "@capacitor/haptics": "^7.0.5",
+    "@capacitor/share": "^7.0.4",
+    "@capacitor/splash-screen": "^7.0.5",
+    "@capacitor/status-bar": "^7.0.6"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^7.6.11",
+    "typescript": "~5.9.3",
+    "vite": "^7.3.8"
+  }
+}
