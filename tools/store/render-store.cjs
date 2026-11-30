@@ -1,5 +1,5 @@
 // Store assets (`npm run store`, needs `npm run preview` on :4173 and a local Playwright):
-//   store/feature-1024x500.png, store/promo-180x120.png, docs/screenshots/01..08 (1080×1920).
+//   store/feature-1024x500.png, store/promo-180x120.png, docs/screenshots/01..10 (1080×1920).
 // Game frames are captured from the real build with staged states (debug hooks), then
 // composited under a headline band in an HTML template rendered by Chromium.
 const { chromium } = require('playwright');
@@ -22,6 +22,8 @@ const COPY = [
   ['06-leaderboard', '리더보드', '오늘 · 주간 · 전체 순위'],
   ['07-achievements', '업적', '12개의 업적과 테마 해금'],
   ['08-start', '지금 시작', '광고 없음 · 오프라인 플레이 · 무료'],
+  ['09-fever', '프리즘 오버드라이브', '콤보 5로 발동 · 6초간 점수 ×2'],
+  ['10-boss', '보스 코어', '10레벨마다 등장 · 부수면 큰 보너스'],
 ];
 
 async function stage(page, setup) {
@@ -34,11 +36,11 @@ async function stage(page, setup) {
 }
 
 const seedSave = (extra = {}) => ({
-  v: 4, tips: ['fever', 'mirror', 'shield'], tutorialDone: true, tutorialRewarded: true, plays: 42, best: 48210, totalDestroyed: 3120, shards: 1240, shardsEarned: 3900,
+  v: 5, tips: ['fever', 'mirror', 'shield', 'boss'], skins: ['gold'], tutorialDone: true, tutorialRewarded: true, plays: 42, best: 48210, totalDestroyed: 3120, shards: 1240, shardsEarned: 3900,
   upgrades: { startBalls: 2, damage: 2, comboWindow: 1, specialRate: 1, shardGain: 2, revive: 0 }, labPurchases: 8,
   streak: { lastDay: Math.floor(Date.now() / 864e5), current: 6, best: 9, shieldWeek: -1 }, rewardDay: Math.floor(Date.now() / 864e5) + 1,
   records: { maxCombo: 9, maxLevel: 14, prisms: 260, bombs: 71, perfects: 5 }, achievements: [],
-  daily: { records: {}, best: 31840, count: 9 }, settings: { music: false, sfx: false, haptics: 2, theme: 'neon', preview: true, quality: 'high', reduceShake: false },
+  daily: { records: {}, best: 31840, count: 9 }, settings: { music: false, sfx: false, haptics: 2, theme: 'neon', preview: true, quality: 'high', reduceShake: false, ballSkin: 'orb' },
   ...extra,
 });
 
@@ -62,7 +64,7 @@ async function drag(page, x0, y0, x1, y1, release = true) {
 (async () => {
   const browser = await chromium.launch();
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, locale: 'ko-KR' });
-  await ctx.addInitScript((save) => { if (!sessionStorage.getItem('s')) { sessionStorage.setItem('s', '1'); localStorage.setItem('prismrush.v4', JSON.stringify(save)); } }, seedSave());
+  await ctx.addInitScript((save) => { if (!sessionStorage.getItem('s')) { sessionStorage.setItem('s', '1'); localStorage.setItem('prismrush.v5', JSON.stringify(save)); } }, seedSave());
   const page = await ctx.newPage();
   const N = 0, T = 1, B = 2, S = 3, P = 4, _ = -1;
   const midBoard = [
@@ -158,6 +160,55 @@ async function drag(page, x0, y0, x1, y1, release = true) {
   // 8 title
   await stage(page, async (p) => { await p.waitForTimeout(1200); });
   await snap('08-start');
+
+  // 9 PRISM OVERDRIVE: a dense board + a big angled volley; freeze while the banner is still up
+  await stage(page, async (p) => {
+    await p.click('[data-testid=play]'); await p.waitForTimeout(300);
+    await fillBoard(p, [[N, T, N, P, N, T, N], [T, N, N, N, S, N, T], [N, P, T, N, T, N, N], [N, N, N, B, N, N, N], [T, N, N, N, N, T, N], [N, N, T, N, N, N, N]]);
+    await p.evaluate(() => { const g = window.__prism.game; g.ownedBalls = 18; g.score = 64210; g.level = 9; window.__prism.renderer.displayScore = 64210; for (const b of g.grid) if (b.alive && b.type === 1) b.hp = b.maxHp = 2; });
+    await drag(p, 195, 720, 120, 420);
+    await p.evaluate(() => new Promise((res) => {
+      const P = window.__prism; let n = 0, on = -1;
+      const tick = () => {
+        if (P.game.fever && on < 0) on = n;
+        if ((on >= 0 && n - on >= 16) || ++n > 900) { P.freeze = true; res(); } else { if (on >= 0) n++; requestAnimationFrame(tick); }
+      };
+      tick();
+    }));
+    await p.waitForTimeout(120);
+  });
+  await snap('09-fever');
+
+  // 10 BOSS CORE: LV10 boss row in play, comet skin volley hitting the core
+  await stage(page, async (p) => {
+    await p.evaluate(() => { window.__prism.progress.selectSkin?.('comet'); window.__prism.renderer.setSkin('comet'); });
+    await p.click('[data-testid=play]'); await p.waitForTimeout(300);
+    await fillBoard(p, [[_, _, _, _, _, _, _], [N, T, _, _, N, T, N], [T, N, N, P, N, _, T], [N, _, T, N, B, N, N]]);
+    await p.evaluate(() => { const g = window.__prism.game; g.level = 10; g.rowsCleared = 45; g.score = 98340; window.__prism.renderer.displayScore = 98340; g.queueBoss(); g.pressure = 1; g.ownedBalls = 1; });
+    await drag(p, 195, 720, 40, 640);
+    await p.waitForFunction(() => window.__prism.game.bossActive && window.__prism.game.canFire(), null, { timeout: 30000 });
+    await p.evaluate(() => {
+      const g = window.__prism.game; g.ownedBalls = 10; g.pressure = 3;
+      for (const b of g.grid) if (b.alive && b.type === 6) b.type = 0;
+      for (let r = g.bossRow + 2; r < 10; r++) for (const c of [2, 3]) g.cell(r, c).alive = false; // open lane under the core
+    });
+    await p.waitForTimeout(400);
+    await drag(p, 195, 720, 168, 380);
+    await p.evaluate(() => new Promise((res) => {
+      const P = window.__prism; let n = 0;
+      const tick = () => { if (P.game.bossHp <= P.game.bossMaxHp - 2 || ++n > 900) { P.freeze = true; res(); } else requestAnimationFrame(tick); };
+      tick();
+    }));
+    // staged: the core reads clearly (no hit flash), this shot is about the boss, not the fever
+    await p.evaluate(() => {
+      const P = window.__prism, g = P.game;
+      for (const b of g.grid) b.flash = 0;
+      g.fever = false; P.renderer.setFever(false); P.renderer.feverA = 0;
+      document.querySelector('.fever-fx')?.classList.remove('on');
+    });
+    await p.waitForTimeout(400);
+  });
+  await snap('10-boss');
   await ctx.close();
 
   // ───── compose 1080×1920 ─────

@@ -5,8 +5,8 @@ import {
 } from '../core/daily';
 import type { Game } from '../core/game';
 import {
-  buy, gameOptionsFrom, GameOptions, isThemeUnlocked, NEUTRAL_OPTIONS, shardsForRun, ThemeId, THEME_RULES,
-  totalPurchases, UnlockStats, UpgradeId,
+  buy, buySkin, gameOptionsFrom, GameOptions, isSkinUnlocked, isThemeUnlocked, NEUTRAL_OPTIONS, shardsForRun, SKIN_RULES, SkinId, SkinStats,
+  ThemeId, THEME_RULES, totalPurchases, UnlockStats, UpgradeId,
 } from '../core/meta';
 import type { DailyRecord, SaveV2 } from '../core/save';
 import { newlyUnlocked } from '../core/achievements';
@@ -32,6 +32,7 @@ export interface RunResult {
   dailyKey: string;
   card: string;
   newThemes: ThemeId[];
+  newSkins: SkinId[];
   newAchievements: string[];
 }
 
@@ -172,6 +173,41 @@ export class Progress {
     return THEME_RULES.filter((r) => isThemeUnlocked(r.id, s)).map((r) => r.id);
   }
 
+  // ───────────── ball skins ─────────────
+
+  skinStats(): SkinStats {
+    return {
+      totalDestroyed: this.data.totalDestroyed,
+      prismSplits: this.data.records.splits,
+      labPurchases: Math.max(this.data.labPurchases, totalPurchases(this.data.upgrades)),
+      dailyPlays: this.data.daily.count,
+    };
+  }
+
+  unlockedSkins(): SkinId[] {
+    const s = this.skinStats();
+    return SKIN_RULES.filter((r) => isSkinUnlocked(r.id, s, this.data.skins)).map((r) => r.id);
+  }
+
+  /** GOLD (shop skin): pay shards, own it, select it. false if not affordable / already owned. */
+  buySkin(id: SkinId): boolean {
+    const r = buySkin(id, this.data.shards, this.data.skins);
+    if (!r) return false;
+    this.data.shards = r.shards;
+    this.data.skins = r.owned;
+    this.data.settings.ballSkin = id;
+    this.persist();
+    return true;
+  }
+
+  /** select an unlocked skin (saved at once). false if locked. */
+  selectSkin(id: SkinId): boolean {
+    if (!this.unlockedSkins().includes(id)) return false;
+    this.data.settings.ballSkin = id;
+    this.persist();
+    return true;
+  }
+
   // ───────────── missions (live) ─────────────
 
   beginRun(mode: RunMode): void {
@@ -224,15 +260,18 @@ export class Progress {
 
   finishRun(g: Game, mode: RunMode): RunResult {
     const before = this.unlockedThemes();
+    const skinsBefore = this.unlockedSkins();
     const rc = this.data.records;
     rc.maxCombo = Math.max(rc.maxCombo, g.maxCombo);
     rc.maxLevel = Math.max(rc.maxLevel, g.level);
     rc.prisms += g.prismsDestroyed;
     rc.bombs += g.bombsDestroyed;
     rc.perfects += g.perfects;
+    rc.splits += g.prismSplits;
     for (let i = 0; i < this.missions.length; i++) this.data.missions.progress[i] = this.missionProgress(i, g);
     this.checkMissions(g);
-    const shards = shardsForRun(g.score, g.rowsCleared, g.level, mode === 'normal' ? this.data.upgrades.shardGain : 0);
+    // + 15 per BOSS CORE broken this run (every mode)
+    const shards = shardsForRun(g.score, g.rowsCleared, g.level, mode === 'normal' ? this.data.upgrades.shardGain : 0) + g.bossShards;
     this.addShards(shards);
     const isBest = g.score > this.data.best;
     if (isBest) this.data.best = g.score;
@@ -250,9 +289,11 @@ export class Progress {
     }
     this.persist();
     const after = this.unlockedThemes();
+    const skinsAfter = this.unlockedSkins();
     const ach = newlyUnlocked(this.data);
     if (ach.length) { this.data.achievements.push(...ach); this.persist(); }
-    return { shards, isBest, mode, dailyKey: key, card, newThemes: after.filter((x) => !before.includes(x)), newAchievements: ach };
+    return { shards, isBest, mode, dailyKey: key, card, newThemes: after.filter((x) => !before.includes(x)),
+      newSkins: skinsAfter.filter((x) => !skinsBefore.includes(x)), newAchievements: ach };
   }
 }
 

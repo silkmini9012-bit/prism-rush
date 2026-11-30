@@ -30,14 +30,14 @@ export class ParticlePool {
   /** live particles are kept packed in [0, count) */
   count = 0;
 
-  constructor() {
-    for (let i = 0; i < MAX_PARTICLES; i++) {
+  constructor(readonly cap = MAX_PARTICLES) {
+    for (let i = 0; i < cap; i++) {
       this.items.push({ kind: PK.Spark, x: 0, y: 0, vx: 0, vy: 0, rot: 0, vr: 0, life: 0, max: 1, size: 1, color: '#fff', glow: 0 });
     }
   }
 
   spawn(kind: PK, x: number, y: number, vx: number, vy: number, life: number, size: number, color: string, glow = 0): Particle | null {
-    if (this.count >= MAX_PARTICLES) return null;
+    if (this.count >= this.cap) return null;
     const p = this.items[this.count++]!;
     p.kind = kind;
     p.x = x;

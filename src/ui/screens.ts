@@ -4,8 +4,11 @@ import { lang, t, StrKey } from './i18n';
 export const LEGAL_BASE = 'https://silkmini9012-bit.github.io/prism-rush/';
 import type { Settings } from './storage';
 import type { Mission } from '../core/daily';
-import type { ThemeId, UpgradeId, UpgradeLevels } from '../core/meta';
-import { COMBO_WINDOW_STEP, DAMAGE_THRESHOLDS, maxLevel, SHARD_GAIN_STEP, SPECIAL_RATE_STEP, THEME_RULES, UPGRADES } from '../core/meta';
+import type { SkinId, SkinStats, ThemeId, UpgradeId, UpgradeLevels } from '../core/meta';
+import {
+  COMBO_WINDOW_STEP, DAMAGE_THRESHOLDS, maxLevel, SHARD_GAIN_STEP, SKIN_RULES, skinProgress, SPECIAL_RATE_STEP, THEME_RULES, UPGRADES,
+} from '../core/meta';
+import { SKINS } from '../render/skins';
 import { COMBO_WINDOW } from '../core/constants';
 import { THEMES } from '../render/themes';
 import { missionProgressText } from './format';
@@ -115,6 +118,13 @@ export interface ThemeView {
   stats: Record<string, number>;
 }
 
+export interface SkinView {
+  current: SkinId;
+  unlocked: SkinId[];
+  stats: SkinStats;
+  shards: number;
+}
+
 export interface UiCallbacks {
   onPlay(): void;
   onDaily(): void;
@@ -132,6 +142,10 @@ export interface UiCallbacks {
   onOpenAccount(): void;
   onSkipTutorial(): void;
   onOpenLeaderboard(): void;
+  /** cosmetics: current skin state */
+  skinView(): SkinView;
+  onSelectSkin(id: SkinId): void;
+  onBuySkin(id: SkinId, ev: MouseEvent): void;
 }
 
 export function missionText(m: Mission): string {
@@ -195,6 +209,15 @@ export class Screens {
   private countRaf = 0;
   private toastTimer = 0;
   private labView: (() => LabView) | null = null;
+  private cosmetics!: HTMLElement;
+  private cosBody!: HTMLElement;
+  private cosShards!: HTMLElement;
+  /** preview canvas: Renderer.drawSkinPreview draws into it every frame while the screen is open */
+  readonly skinCanvas: HTMLCanvasElement;
+  private confirmEl!: HTMLElement;
+  private confirmText!: HTMLElement;
+  private confirmSkin: SkinId | null = null;
+  private feverFx: HTMLElement;
 
   constructor(
     root: HTMLElement,
@@ -233,8 +256,12 @@ export class Screens {
     gear.setAttribute('aria-label', t('settings'));
     gear.innerHTML = GEAR_SVG;
     const ver = el('div', 'version', t('version', { v: version }));
+    const brush = button('icon brush', '', () => { cb.onClick(); this.openCosmetics(); });
+    brush.setAttribute('aria-label', t('customize'));
+    brush.dataset.testid = 'customize';
+    brush.innerHTML = BRUSH_SVG;
     this.title.append(this.chips, logo, this.titleBest, el('div', 'tagline', t('tagline')), this.dailyCard, this.missionsBox,
-      actions, this.titleStats, gear, ver);
+      actions, this.titleStats, brush, gear, ver);
 
     // in-game pause button
     this.pauseBtn = button('icon pause-btn hidden', '', () => cb.onPause());
@@ -323,6 +350,40 @@ export class Screens {
     shc.append(el('h2', '', t('shareCard')), this.sharePre, this.shareStatus, copy, button('ghost', t('close'), () => hide(this.shareEl)));
     this.shareEl.append(shc);
 
+    // customize (themes + ball skins) with a live preview canvas
+    this.cosmetics = el('div', 'screen modal cosmetics hidden');
+    const cosCard = el('div', 'card wide cos-card');
+    this.skinCanvas = el('canvas', 'skin-preview');
+    this.skinCanvas.width = 600;
+    this.skinCanvas.height = 240;
+    this.skinCanvas.dataset.testid = 'skin-preview';
+    this.cosShards = el('div', 'lab-shards');
+    this.cosBody = el('div', 'cos-body');
+    const cosClose = button('primary', t('close'), () => { cb.onClick(); this.closeCosmetics(); });
+    cosClose.dataset.testid = 'cos-close';
+    cosCard.append(el('h2', '', t('customizeTitle')), this.skinCanvas, this.cosShards, this.cosBody, cosClose);
+    this.cosmetics.append(cosCard);
+    // GOLD purchase confirm
+    this.confirmEl = el('div', 'screen modal skin-confirm hidden');
+    const cfc = el('div', 'card');
+    this.confirmText = el('div', 'over-stats');
+    const yes = button('primary', t('buy'), (e) => {
+      const id = this.confirmSkin;
+      hide(this.confirmEl);
+      if (id) cb.onBuySkin(id, e);
+    });
+    yes.dataset.testid = 'skin-buy-yes';
+    const no = button('ghost', t('cancel'), () => { cb.onClick(); hide(this.confirmEl); });
+    no.dataset.testid = 'skin-buy-no';
+    cfc.append(el('h2', '', t('skinBuyTitle')), el('div', 'chest-icon gold-icon'), this.confirmText, yes, no);
+    this.confirmEl.append(cfc);
+    registerBack(this.cosmetics, 'cosmetics', () => this.closeCosmetics());
+    registerBack(this.confirmEl, 'skinConfirm', () => hide(this.confirmEl));
+    // PRISM OVERDRIVE viewport vignette (spectral glow pulsing in from the screen edges)
+    this.feverFx = el('div', 'fever-fx');
+    this.feverFx.dataset.testid = 'fever-vignette';
+    this.feverFx.setAttribute('aria-hidden', 'true');
+
     registerBack(this.settings, 'settings', () => this.closeSettings());
     registerBack(this.lab, 'lab', () => this.closeLab());
     registerBack(this.shareEl, 'share', () => hide(this.shareEl));
@@ -333,7 +394,7 @@ export class Screens {
     this.sideL = el('div', 'side side-l hidden');
     this.sideR = el('div', 'side side-r hidden');
 
-    for (const m of [this.settings, this.pause, this.over, this.lab, this.chest, this.reviveEl, this.shareEl]) {
+    for (const m of [this.settings, this.pause, this.over, this.lab, this.chest, this.reviveEl, this.shareEl, this.cosmetics, this.confirmEl]) {
       m.addEventListener('pointerdown', (e) => e.stopPropagation());
       m.addEventListener('click', (e) => e.stopPropagation());
     }
@@ -360,8 +421,8 @@ export class Screens {
 
     // canvas mode-switch veil: 180 ms fade
     this.veil = el('div', 'veil');
-    root.append(this.veil, this.tutorial, this.noticeEl, rot, this.splash, this.title, this.sideL, this.sideR, this.pauseBtn, this.pause, this.over, this.reviveEl,
-      this.lab, this.chest, this.shareEl, this.settings, this.toastEl);
+    root.append(this.feverFx, this.veil, this.tutorial, this.noticeEl, rot, this.splash, this.title, this.sideL, this.sideR, this.pauseBtn, this.pause, this.over,
+      this.reviveEl, this.lab, this.chest, this.shareEl, this.settings, this.cosmetics, this.confirmEl, this.toastEl);
   }
 
   hideSplash(): void {
@@ -699,32 +760,100 @@ export class Screens {
       legal.append(a);
     }
     this.settingsBody.append(legal);
-    // theme picker
+    // v1.4.0: themes + ball skins moved to the Customize screen
+    const cos = button('cos-open', `🎨 ${t('customize')}`, () => { this.cb.onClick(); this.openCosmetics(); });
+    cos.dataset.testid = 'open-cosmetics';
+    this.settingsBody.append(cos);
+  }
+
+  // ───────────── customize (themes + ball skins) ─────────────
+
+  openCosmetics(): void {
+    this.renderCosmetics();
+    show(this.cosmetics);
+  }
+
+  closeCosmetics(): void {
+    hide(this.confirmEl);
+    hide(this.cosmetics);
+  }
+
+  /** true while the preview canvas should animate */
+  get cosmeticsOpen(): boolean {
+    return !this.cosmetics.classList.contains('hidden');
+  }
+
+  renderCosmetics(): void {
     const tv = this.getThemes();
-    this.settingsBody.append(el('div', 'set-label', t('theme')));
-    const grid = el('div', 'theme-grid');
+    const sv = this.cb.skinView();
+    this.cosShards.textContent = `◆ ${t('owned', { n: fmt(sv.shards) })}`;
+    this.cosBody.textContent = '';
+    // themes
+    this.cosBody.append(el('div', 'set-label', t('themes')));
+    const grid = el('div', 'cos-grid');
     for (const th of THEMES) {
       const unlocked = tv.unlocked.includes(th.id);
       const rule = THEME_RULES.find((r) => r.id === th.id)!;
-      const b = button(`theme-btn ${tv.current === th.id ? 'on' : ''} ${unlocked ? '' : 'locked'}`, '', () => {
+      const b = button(`cos-item ${tv.current === th.id ? 'on' : ''} ${unlocked ? '' : 'locked'}`, '', () => {
         this.cb.onSettingsChange({ ...this.getSettings(), theme: th.id });
         this.cb.onClick();
-        this.renderSettings();
+        this.renderCosmetics();
       });
       b.disabled = !unlocked;
       b.dataset.testid = `theme-${th.id}`;
       const sw = el('div', 'swatch');
       sw.style.background = `linear-gradient(135deg, ${th.swatch[0]}, ${th.swatch[1]} 55%, ${th.swatch[2]})`;
       sw.style.boxShadow = `inset 0 0 0 3px ${th.bg}`;
-      const name = el('div', 'theme-name', t(`t_${th.id}` as StrKey));
-      b.append(sw, name);
-      if (!unlocked && rule.need) {
-        const k = `lock_${rule.need.kind}` as StrKey;
-        b.append(el('div', 'theme-lock', `🔒 ${t(k, { n: rule.need.value })} (${fmt(tv.stats[rule.need.kind] ?? 0)})`));
+      const txt = el('div', 'cos-txt');
+      txt.append(el('div', 'theme-name', t(`t_${th.id}` as StrKey)));
+      if (tv.current === th.id) txt.append(el('div', 'cos-state', t('selected')));
+      else if (!unlocked && rule.need) {
+        const v = Math.min(rule.need.value, tv.stats[rule.need.kind] ?? 0);
+        txt.append(el('div', 'theme-lock', `🔒 ${t(`lock_${rule.need.kind}` as StrKey, { n: rule.need.value })} (${fmt(v)}/${fmt(rule.need.value)})`),
+          progressBar(v, rule.need.value));
       }
+      b.append(sw, txt);
       grid.append(b);
     }
-    this.settingsBody.append(grid);
+    this.cosBody.append(grid);
+    // ball skins
+    this.cosBody.append(el('div', 'set-label', t('ballSkins')));
+    const sg = el('div', 'cos-grid');
+    for (const r of SKIN_RULES) {
+      const look = SKINS.find((k) => k.id === r.id)!;
+      const unlocked = sv.unlocked.includes(r.id);
+      const shop = r.price !== undefined && !unlocked;
+      const afford = shop && sv.shards >= r.price!;
+      const b = button(`cos-item skin ${sv.current === r.id ? 'on' : ''} ${unlocked ? '' : 'locked'}`, '', () => {
+        this.cb.onClick();
+        if (unlocked) { this.cb.onSelectSkin(r.id); this.renderCosmetics(); return; }
+        if (afford) {
+          this.confirmSkin = r.id;
+          this.confirmText.textContent = t('skinBuyText', { n: fmt(r.price!) });
+          show(this.confirmEl);
+        }
+      });
+      b.disabled = !unlocked && !afford;
+      b.dataset.testid = `skin-${r.id}`;
+      const sw = el('div', 'swatch skin-swatch');
+      sw.style.background = look.swatch;
+      const txt = el('div', 'cos-txt');
+      txt.append(el('div', 'theme-name', t(`s_${r.id}` as StrKey)));
+      if (sv.current === r.id) txt.append(el('div', 'cos-state', t('selected')));
+      else if (shop) txt.append(el('div', `cos-price ${afford ? 'ok' : ''}`, t('skinPrice', { n: fmt(r.price!) })));
+      else if (!unlocked && r.need) {
+        const p = skinProgress(r.id, sv.stats);
+        txt.append(el('div', 'theme-lock', `🔒 ${t(`sk_${r.need.kind}` as StrKey, { n: fmt(r.need.value) })} (${fmt(p.value)}/${fmt(p.goal)})`), progressBar(p.value, p.goal));
+      }
+      b.append(sw, txt);
+      sg.append(b);
+    }
+    this.cosBody.append(sg);
+  }
+
+  /** PRISM OVERDRIVE viewport vignette on/off (class only; CSS fades it 0.15 s in / 0.3 s out) */
+  setFever(on: boolean): void {
+    this.feverFx.classList.toggle('on', on);
   }
 
   /** small notice in the HUD corner (top-left of the board's HUD band): never covers board/launcher */
@@ -751,6 +880,17 @@ export class Screens {
     this.toastTimer = window.setTimeout(() => this.toastEl.classList.add('hidden'), ms);
   }
 }
+
+function progressBar(v: number, goal: number): HTMLElement {
+  const bar = el('div', 'bar cos-bar');
+  const fill = el('div', 'fill');
+  fill.style.width = `${Math.round((Math.min(v, goal) / Math.max(1, goal)) * 100)}%`;
+  bar.append(fill);
+  return bar;
+}
+
+const BRUSH_SVG =
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.4 2.6a2 2 0 0 1 2.9 2.9L12 14.8 9.2 12z"/><path d="M9 12.5c-2.4 0-4 1.7-4 4 0 1.6-1 2.6-2 3 1 .9 2.6 1.5 4.3 1.5 3 0 5.2-2.1 5.2-4.8"/></svg>';
 
 const GEAR_SVG =
   '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>';

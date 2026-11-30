@@ -18,8 +18,17 @@ PRISM RUSH는 아래로 내려오는 네온 유리 프리즘 벽을 공으로 �
 • 공 하나로 블록 세 개를 연달아 부수면 PERFECT
 • 재질마다 다른 타격음, 레벨에 따라 겹겹이 쌓이는 신스 BGM
 
+◆ PRISM OVERDRIVE
+• 콤보 5를 이으면 발동 — 6초 동안 점수 ×2(콤보 9부터 ×3), 콤보를 이어가면 최대 12초까지 연장
+• 화면 가장자리에서 스펙트럼 빛이 맥동하고 배경이 마젠타·시안으로 물드는 시그니처 연출
+
 ◆ 다양한 블록
 • 일반 · 단단한 블록 · 폭탄(주변 연쇄 폭발) · 분열(공 +1) · 프리즘(공이 둘로 갈라짐)
+• 거울(어떤 각도든 완벽 반사, 폭탄으로만 깨짐) · 방패(주변 블록을 금색으로 보호)
+
+◆ 보스 코어
+• 10레벨마다 등장하는 2×2 코어 — 살아 있는 동안 매 턴 보드가 내려옵니다
+• 부수면 보드 전체에 프리즘 파동, 큰 점수 보너스와 파편 보상
 
 ◆ 매일 돌아올 이유
 • 오늘의 챌린지: 모든 플레이어가 같은 보드로 하루 한 번 기록에 도전
@@ -30,6 +39,7 @@ PRISM RUSH는 아래로 내려오는 네온 유리 프리즘 벽을 공으로 �
 ◆ 성장
 • 파편을 모아 프리즘 랩에서 영구 업그레이드(시작 공, 오버차지, 콤보 유지, 특수 블록, 파편 자석, 부활)
 • 업적 12개와 테마 8종(색약 친화 팔레트 2종 포함)
+• 볼 스킨 6종(혜성 · 스타 · 샤드 · 오빗 · 골드 …) — 꾸미기 화면에서 실시간 미리보기
 
 ◆ 순위
 • 오늘 · 주간 · 전체 리더보드(검증된 기록만 반영)
@@ -53,8 +63,17 @@ PRISM RUSH is an arcade brick-breaker where a wall of neon glass prisms creeps t
 • PERFECT shots: break three blocks with one ball before it touches a wall
 • Material-specific hit sounds and a synth soundtrack that layers up as you level
 
+◆ PRISM OVERDRIVE
+• Chain a combo of 5 to trigger it: 6 seconds of ×2 points (×3 at combo 9), extended up to 12 s while the combo keeps going
+• Spectral light pulses in from the screen edges and the whole background shifts to magenta and cyan
+
 ◆ Blocks with a twist
 • Normal · Tough · Bomb (chain explosions) · Split (+1 ball) · Prism (splits your ball)
+• Mirror (perfect bounce from any angle, only bombs break it) · Shield (guards its neighbours in gold)
+
+◆ Boss Cores
+• Every 10 levels a 2×2 core arrives and drags the board down every turn
+• Break it for a board-wide prism wave, a big score bonus and shards
 
 ◆ A reason to come back
 • Daily Challenge: everyone gets the same board, with one recorded attempt per day
@@ -64,6 +83,7 @@ PRISM RUSH is an arcade brick-breaker where a wall of neon glass prisms creeps t
 ◆ Progression
 • Earn shards and unlock permanent upgrades in the Prism Lab
 • 12 achievements and 8 themes, including 2 colour-blind-friendly palettes
+• 6 ball skins (Comet, Star, Shard, Orbit, Gold …) with a live preview in the Customize screen
 
 ◆ Compete
 • Today / Week / All-time leaderboards (verified runs only)
@@ -77,8 +97,8 @@ PRISM RUSH is an arcade brick-breaker where a wall of neon glass prisms creeps t
 Your first run comes with a 15-second tutorial and a welcome board guaranteed to show you a prism split.
 
 ## Keywords / tags
-- **KO:** 벽돌깨기, 공 튕기기, 아케이드, 한 손 게임, 프리즘, 네온, 캐주얼, 오프라인 게임, 데일리 챌린지, 리더보드
-- **EN:** brick breaker, balls, arcade, one hand, prism, neon, casual, offline, daily challenge, leaderboard
+- **KO:** 벽돌깨기, 공 튕기기, 아케이드, 한 손 게임, 프리즘, 네온, 캐주얼, 오프라인 게임, 데일리 챌린지, 리더보드, 피버, 보스, 스킨
+- **EN:** brick breaker, balls, arcade, one hand, prism, neon, casual, offline, daily challenge, leaderboard, fever, boss, skins
 
 ## Category
 Games → **Arcade** (secondary tag: Casual)
@@ -101,7 +121,12 @@ Games → **Arcade** (secondary tag: Casual)
 | Gambling / simulated gambling | **No** | No loot boxes, no real-money or chance-based purchases. The daily chest is a fixed 7-day schedule |
 | Users interact / share content | **Yes (limited)** | Nicknames and scores appear on public leaderboards. No chat, no free-form content |
 | Shares user location | No | |
-| Digital purchases | **No** | |
+| Digital purchases | **No** | Ball skins (e.g. GOLD) unlock with earned in-game shards only — no real money |
 | Ads | **No** | |
 
 Expected rating: **PEGI 3 / ESRB Everyone / GRAC 전체이용가**, with an "Users Interact" notice where applicable.
+
+## What's new — 1.4.0 (release notes, ≤ 500 chars)
+- **KO:** 프리즘 오버드라이브가 콤보와 상관없이 6초 보장(최대 12초)으로 바뀌고 화면 전체 연출이 강화되었습니다. 10레벨마다 보스 코어가 등장합니다. 볼 스킨 6종과 꾸미기 화면이 추가되었습니다. 고레벨 블록 체력을 최대 12로 낮추고, 방패 보호 표시·거울 반사음·마우스 조준 각도 표시를 다듬었습니다.
+- **EN:** PRISM OVERDRIVE now lasts a guaranteed 6 s (up to 12 s) whatever the combo does, with a full-screen effect. Boss Cores arrive every 10 levels. New: 6 ball skins and a Customize screen. High-level block hp is capped at 12, shield protection is easier to read, mirrors have their own sound and mouse aiming shows the angle.
+

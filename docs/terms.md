@@ -3,7 +3,7 @@
 _Last updated: 2026-11-30_
 
 ## 1. The game
-PRISM RUSH is a free arcade game provided "as is". It contains no ads and no in-app purchases. Shards and upgrades are in-game items with no monetary value and cannot be bought, sold or exchanged.
+PRISM RUSH is a free arcade game provided "as is". It contains no ads and no in-app purchases. Shards, upgrades and ball skins are in-game items with no monetary value. Skins such as GOLD are unlocked with earned shards only; none of these can be bought with money, sold or exchanged.
 
 ## 2. Accounts
 Accounts are optional. You are responsible for keeping your password secret. You may delete your account at any time from Profile.

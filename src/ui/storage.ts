@@ -3,6 +3,7 @@ import { migrate, SaveV2 } from '../core/save';
 
 export type { SaveV2, Settings } from '../core/save';
 
+const KEY_V5 = 'prismrush.v5';
 const KEY_V4 = 'prismrush.v4';
 const KEY_V3 = 'prismrush.v3';
 const KEY_V2 = 'prismrush.v2';
@@ -13,6 +14,9 @@ export let storageOk = true;
 
 export function load(): SaveV2 {
   try {
+    const v5 = localStorage.getItem(KEY_V5);
+    if (v5) return migrate(JSON.parse(v5));
+    // v4 → v5 (adds ball skin + bought skins + lifetime splits). v4 key kept as backup.
     const v4 = localStorage.getItem(KEY_V4);
     if (v4) return migrate(JSON.parse(v4));
     // v3 → v4 (adds the once-only tips list). v3 key kept as backup.
@@ -32,7 +36,7 @@ export function load(): SaveV2 {
 
 export function save(data: SaveV2): void {
   try {
-    localStorage.setItem(KEY_V4, JSON.stringify(data));
+    localStorage.setItem(KEY_V5, JSON.stringify(data));
     storageOk = true;
   } catch {
     storageOk = false;

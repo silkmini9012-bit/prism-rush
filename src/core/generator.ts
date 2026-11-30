@@ -1,4 +1,4 @@
-import { COLS, MIRROR_LEVEL, SHIELD_LEVEL, START_ROWS } from './constants';
+import { BOSS_COL, BOSS_EVERY, BOSS_HP_BASE, BOSS_HP_MAX, BOSS_HP_STEP, COLS, HP_MAX, MIRROR_LEVEL, SHIELD_LEVEL, START_ROWS } from './constants';
 import { hashString, mulberry32 } from './rng';
 import { BLOCK_HP, BlockType } from './types';
 
@@ -23,8 +23,11 @@ export interface LevelParams {
  * Difficulty curve. Tuned with tools/sim (bot play) so a decent player lasts ~2–3 minutes:
  * density and TOUGH share climb steadily, specials are sprinkled so every row has something to aim for.
  */
-/** hp multiplier growth per level from LV3 (tuned with `npm run sim` for a 3–4 min median run) */
-export const HP_TIER_SLOPE = 2.8;
+/**
+ * hp multiplier growth per level from LV3. v1.4.0: 2.8 → 1.6 and every NORMAL/TOUGH block is capped
+ * at HP_MAX (12) — LV8 boards used to show 20–36 hp blocks (tuned with `npm run sim`, see README).
+ */
+export const HP_TIER_SLOPE = 1.6;
 /** opening rows (the pre-filled board) are 5–6 of 7 cells (71–86%) so the first shot can't whiff */
 export const OPENING_MIN = 5;
 /** stage 5 gimmick rates at their first level (tuned with `npm run sim`) */
@@ -140,7 +143,7 @@ export function generateRow(
     out[c] = t;
     // Specials stay one-hit (their payoff is the effect); NORMAL/TOUGH get the level hp tier.
     const tier = t === BlockType.Normal || t === BlockType.Tough ? 1 + Math.floor(rng() * p.hpTiers) : 1;
-    hpOut[c] = Math.min(255, BLOCK_HP[t] * tier);
+    hpOut[c] = Math.min(HP_MAX, BLOCK_HP[t] * tier);
   }
   // At most one SPLIT (+1 ball) per row keeps ball growth roughly linear.
   if (rng() < p.split) {
@@ -180,5 +183,54 @@ export function generateFill(seed: string, rowNumber: number, k: number, level: 
   generateRow(seed, FILL_ROW_BASE + rowNumber * 4 + k, level, out, hpOut);
   for (let c = 0; c < COLS; c++) {
     if (out[c] === BlockType.Mirror || out[c] === BlockType.Shield) { out[c] = BlockType.Normal; hpOut[c] = 1; }
+  }
+}
+
+/** boss round for a level (LV10 → 1, LV20 → 2 …), 0 below LV10 */
+export function bossRound(level: number): number {
+  return Math.floor(Math.max(0, level) / BOSS_EVERY);
+}
+
+/** CORE hp for a boss round: 8, 10, 12 … capped at 20 */
+export function bossHp(round: number): number {
+  return Math.min(BOSS_HP_MAX, BOSS_HP_BASE + BOSS_HP_STEP * (Math.max(1, round) - 1));
+}
+
+/**
+ * Boss row (stage 5B), deterministic for (seed, rowNumber, level). Writes the top half of the
+ * 2×2 CORE (cols BOSS_COL, BOSS_COL+1, type Core, hp = core hp) plus its guard:
+ * TOUGH blocks on both sides of the core (from round 2 one of them is a SHIELD, which protects
+ * the core), one PRISM and NORMAL/BOMB blocks on the outer columns, and from LV5 rules a MIRROR
+ * may take an outer cell. Never called below LV10.
+ */
+export function generateBossRow(seed: string, rowNumber: number, level: number, out: Int8Array, hpOut: Uint8Array): void {
+  const rng = mulberry32(hashString(`boss:${seed}`) ^ Math.imul(rowNumber + 1, 0x85ebca6b));
+  const round = Math.max(1, bossRound(level));
+  const p = levelParams(level);
+  const core = bossHp(round);
+  for (let c = 0; c < COLS; c++) { out[c] = -1; hpOut[c] = 0; }
+  out[BOSS_COL] = out[BOSS_COL + 1] = BlockType.Core;
+  hpOut[BOSS_COL] = hpOut[BOSS_COL + 1] = core;
+  const tier = (): number => Math.min(HP_MAX, BLOCK_HP[BlockType.Tough] * (1 + Math.floor(rng() * p.hpTiers)));
+  for (const c of [BOSS_COL - 1, BOSS_COL + 2]) { out[c] = BlockType.Tough; hpOut[c] = tier(); }
+  if (round >= 2) {
+    const c = rng() < 0.5 ? BOSS_COL - 1 : BOSS_COL + 2;
+    out[c] = BlockType.Shield;
+    hpOut[c] = BLOCK_HP[BlockType.Shield];
+  }
+  // outer columns: 0, and BOSS_COL+3 … COLS-1
+  const outer: number[] = [];
+  for (let c = 0; c < COLS; c++) if (c < BOSS_COL - 1 || c > BOSS_COL + 2) outer.push(c);
+  const prismAt = outer[Math.floor(rng() * outer.length)]!;
+  for (const c of outer) {
+    if (c === prismAt) { out[c] = BlockType.Prism; hpOut[c] = 1; continue; }
+    const r = rng();
+    if (r < 0.25) continue;
+    out[c] = r < 0.25 + p.bomb * 3 ? BlockType.Bomb : BlockType.Normal;
+    hpOut[c] = out[c] === BlockType.Bomb ? 1 : Math.min(HP_MAX, 1 + Math.floor(rng() * p.hpTiers));
+  }
+  if (level >= MIRROR_LEVEL && rng() < 0.5) {
+    const c = outer[Math.floor(rng() * outer.length)]!;
+    if (c !== prismAt) { out[c] = BlockType.Mirror; hpOut[c] = 1; }
   }
 }

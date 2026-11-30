@@ -1,0 +1,63 @@
+# Changelog
+
+All notable changes to PRISM RUSH. Versions follow `package.json` (Android `versionName`).
+
+## 1.4.0 — 2026-11-30
+
+### Fever (PRISM OVERDRIVE) — fixed and louder
+- **Fixed:** fever ended the moment the combo broke (0.44 s in a real run). The 6 s base clock now
+  runs on its own (aiming included), whatever the combo does; each block destroyed while the combo
+  keeps going adds +0.5 s, never past 12 s from the start. ×2 holds for the whole fever, ×3 from
+  combo 9. One fever per combo chain.
+- Viewport-wide spectral vignette pulsing in from the screen edges (DOM layer, opacity-only),
+  background tint sliding to magenta/cyan, a one-frame white flash on trigger, a bigger 0.8 s
+  banner and a centre-top **PRISM OVERDRIVE ×2/×3** chip with a time gauge that blinks in the last
+  second. When the auto quality drops, only the vignette (+ chip) stays.
+
+### Readability
+- One-time gimmick tips moved to the HUD top strip (world y 0–42, above the score): they never
+  cover the board or the drag area on any viewport.
+- SHIELD protection: marching gold dashed border + gold threads from the shield to every block it
+  protects; hitting the shield sends a gold ripple.
+- MIRROR bounce: light skim + its own metallic "tick" voice.
+- Desktop hover aim: bolder dotted guide, impact ring and the launch angle (°) by the launcher.
+
+### Balance
+- Block hp curve: slope 2.8 → 1.6 per level and a hard cap of 12 hits (LV8 boards showed 20–36).
+- Shard score coefficient 0.13 → 0.115 (lower hp + longer fevers raised scores).
+- Score cap refit (`npm run bounds`) — see README for the numbers.
+
+### BOSS CORE
+- Every 10 levels a boss row brings a 2×2 CORE (hp 8, +2 per round, max 20) guarded by tough
+  blocks (a shield from round 2), a prism and outer blocks. While it lives the board drops every
+  turn and a HUD bar shows its hp. Breaking it: prism wave (1 damage to the 12 cells around it),
+  +500 × level, +15 shards, 120 ms slow-mo, flash and its own stinger. Works with prisms, bomb
+  chains (2 damage per adjacent core cell), mirrors and shields. Deterministic per seed.
+
+### Ball skins + Customize
+- Six ball skins: Orb (free), Comet (300 blocks), Star (100 prism splits), Shard (6 Lab
+  upgrades), Orbit (10 daily challenges), Gold (400 shards, confirm dialog).
+- Settings' theme picker became the **Customize** screen (also on the hub): 8 themes + 6 skins in
+  2-column grids with goals and progress, a live preview drawn by the game renderer, instant save.
+- Save schema **v5** (`prismrush.v5`): `settings.ballSkin`, `skins` (bought), `records.splits`.
+  v1–v4 still load. The skin choice stays on the device.
+
+### Release
+- Version 1.4.0, store copy + two new store screenshots (fever, boss core), privacy/terms list the
+  new on-device data.
+
+## 1.3.1
+Korean strings, quality-notice rules, live blocks-broken counter, action-driven tutorial.
+
+## 1.3.0
+FTUE tutorial + welcome board, material SFX, perfect shots, preview strip, auto quality, a11y,
+screen transitions, store packaging (icons, splash, store graphics, AAB), legal pages.
+
+## 1.2.0
+Accounts (device / Supabase), cloud progress sync, verified leaderboards, offline submission queue.
+
+## 1.1.x
+Shards + Prism Lab, daily challenge + share card, streaks, daily chest, missions, themes, polish.
+
+## 1.0.0
+Core loop, feel, offline Android APK, Pages web build.

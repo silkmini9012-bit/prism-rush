@@ -1,6 +1,6 @@
 // Save schema + migration. Pure (no localStorage) so it is unit-tested in Node.
 import { newStreak, StreakState } from './daily';
-import { emptyLevels, ThemeId, THEME_RULES, UpgradeLevels, UPGRADES } from './meta';
+import { emptyLevels, SKIN_IDS, SKIN_RULES, SkinId, ThemeId, THEME_RULES, UpgradeLevels, UPGRADES } from './meta';
 
 export type Quality = 'auto' | 'high' | 'medium' | 'low';
 /** 0 = off, 1 = light, 2 = strong */
@@ -17,6 +17,8 @@ export interface Settings {
   quality: Quality;
   /** v3: accessibility — reduced screen shake / zoom punch */
   reduceShake: boolean;
+  /** v5: selected ball skin (device-local, never uploaded) */
+  ballSkin: SkinId;
 }
 
 /** v3: lifetime bests feeding achievements */
@@ -26,6 +28,8 @@ export interface Records {
   prisms: number;
   bombs: number;
   perfects: number;
+  /** v5: lifetime prism splits (STAR skin) */
+  splits: number;
 }
 
 export interface DailyRecord {
@@ -36,11 +40,11 @@ export interface DailyRecord {
 }
 
 /** v4: one-line tips shown once each (stage 5 gimmicks) */
-export const TIP_IDS = ['fever', 'mirror', 'shield'] as const;
+export const TIP_IDS = ['fever', 'mirror', 'shield', 'boss'] as const;
 export type TipId = (typeof TIP_IDS)[number];
 
 export interface Save {
-  v: 4;
+  v: 5;
   best: number;
   totalDestroyed: number;
   plays: number;
@@ -72,19 +76,21 @@ export interface Save {
   achievements: string[];
   /** v4: tips already shown (each once) */
   tips: TipId[];
+  /** v5: skins bought with shards (GOLD) */
+  skins: SkinId[];
 }
 
 /** kept for the many call sites written against v2 — the shape is the current schema */
 export type SaveV2 = Save;
 
-export const SAVE_VERSION = 4;
+export const SAVE_VERSION = 5;
 
 export const defaultSave = (): Save => ({
-  v: 4,
+  v: 5,
   best: 0,
   totalDestroyed: 0,
   plays: 0,
-  settings: { music: true, sfx: true, haptics: 2, theme: 'neon', preview: true, quality: 'auto', reduceShake: false },
+  settings: { music: true, sfx: true, haptics: 2, theme: 'neon', preview: true, quality: 'auto', reduceShake: false, ballSkin: 'orb' },
   shards: 0,
   shardsEarned: 0,
   upgrades: emptyLevels(),
@@ -95,9 +101,10 @@ export const defaultSave = (): Save => ({
   missions: { dateKey: '', progress: [0, 0, 0], done: [false, false, false] },
   tutorialDone: false,
   tutorialRewarded: false,
-  records: { maxCombo: 0, maxLevel: 0, prisms: 0, bombs: 0, perfects: 0 },
+  records: { maxCombo: 0, maxLevel: 0, prisms: 0, bombs: 0, perfects: 0, splits: 0 },
   achievements: [],
   tips: [],
+  skins: [],
 });
 
 const num = (v: unknown, d = 0, min = 0): number =>
@@ -106,7 +113,9 @@ const bool = (v: unknown, d: boolean): boolean => (typeof v === 'boolean' ? v : 
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
 /**
- * Accepts anything (v1/v2/v3 object, garbage) and returns a valid current (v4) save.
+ * Accepts anything (v1/v2/v3/v4 object, garbage) and returns a valid current (v5) save.
+ * v4 → v5 adds `settings.ballSkin` (orb), `skins` (bought, empty) and `records.splits`
+ * (seeded from lifetime prisms broken: every broken prism split a ball at least once).
  * v3 → v4 only adds `tips` (empty → returning players see each new-gimmick tip once).
  * v1 (`prismrush.v1`: best/totalDestroyed/plays/settings) is preserved field by field.
  */
@@ -116,7 +125,7 @@ export function migrate(raw: unknown): Save {
   const s = obj(r.settings);
   const themeOk = THEME_RULES.some((t) => t.id === s.theme);
   const out: Save = {
-    v: 4,
+    v: 5,
     best: num(r.best),
     totalDestroyed: num(r.totalDestroyed),
     plays: num(r.plays),
@@ -129,6 +138,7 @@ export function migrate(raw: unknown): Save {
       preview: bool(s.preview, true),
       quality: ['auto', 'high', 'medium', 'low'].includes(s.quality as string) ? (s.quality as Quality) : 'auto',
       reduceShake: bool(s.reduceShake, false),
+      ballSkin: SKIN_IDS.includes(s.ballSkin as SkinId) ? (s.ballSkin as SkinId) : 'orb',
     },
     shards: num(r.shards),
     shardsEarned: num(r.shardsEarned),
@@ -144,9 +154,13 @@ export function migrate(raw: unknown): Save {
     records: d.records,
     achievements: Array.isArray(r.achievements) ? r.achievements.filter((x): x is string => typeof x === 'string').slice(0, 64) : [],
     tips: Array.isArray(r.tips) ? TIP_IDS.filter((id) => (r.tips as unknown[]).includes(id)) : [],
+    skins: Array.isArray(r.skins) ? SKIN_RULES.filter((k) => k.price !== undefined && (r.skins as unknown[]).includes(k.id)).map((k) => k.id) : [],
   };
   const rc = obj(r.records);
-  out.records = { maxCombo: Math.min(9, num(rc.maxCombo)), maxLevel: num(rc.maxLevel), prisms: num(rc.prisms), bombs: num(rc.bombs), perfects: num(rc.perfects) };
+  out.records = {
+    maxCombo: Math.min(9, num(rc.maxCombo)), maxLevel: num(rc.maxLevel), prisms: num(rc.prisms), bombs: num(rc.bombs), perfects: num(rc.perfects),
+    splits: num(rc.splits, num(rc.prisms)),
+  };
   const up = obj(r.upgrades);
   for (const u of UPGRADES) out.upgrades[u.id] = Math.min(u.costs.length, num(up[u.id]));
   const st = obj(r.streak);

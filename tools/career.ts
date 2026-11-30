@@ -9,7 +9,7 @@ import { buy, emptyLevels, gameOptionsFrom, nextCost, shardsForRun, UPGRADES, Up
 const CAREERS = Number(process.argv[2] ?? 6);
 const MAX_RUNS = 150;
 
-function playRun(levels: UpgradeLevels, seed: string, rnd: () => number): { score: number; rows: number; level: number; secs: number } {
+function playRun(levels: UpgradeLevels, seed: string, rnd: () => number): { score: number; rows: number; level: number; secs: number; boss: number } {
   const g = new Game(gameOptionsFrom({ ...levels, revive: 0 }));
   g.reset(seed);
   let t = 0, turns = 0, revived = false;
@@ -29,9 +29,10 @@ function playRun(levels: UpgradeLevels, seed: string, rnd: () => number): { scor
     while (g.phase === Phase.Flying) { g.step(); t += 1 / 120; g.eventCount = 0; }
     while (g.descendT > 0) { g.step(); t += 1 / 120; }
     g.eventCount = 0;
+    for (let k = 0; k < 2.2 * 120 && g.phase === Phase.Aim; k++) { g.step(); g.eventCount = 0; } // fever clock runs while aiming
     t += 2.2;
   }
-  return { score: g.score, rows: g.rowsCleared, level: g.level, secs: t };
+  return { score: g.score, rows: g.rowsCleared, level: g.level, secs: t, boss: g.bossShards };
 }
 
 const firsts: number[] = [], maxes: number[] = [], early: number[] = [], all: number[] = [], durs: number[] = [];
@@ -41,7 +42,7 @@ for (let k = 0; k < CAREERS; k++) {
   const rnd = mulberry32(777 + k);
   for (let run = 1; run <= MAX_RUNS; run++) {
     const r = playRun(levels, `career${k}-${run}`, rnd);
-    const s = shardsForRun(r.score, r.rows, r.level, levels.shardGain);
+    const s = shardsForRun(r.score, r.rows, r.level, levels.shardGain) + r.boss;
     shards += s;
     all.push(s);
     durs.push(r.secs);

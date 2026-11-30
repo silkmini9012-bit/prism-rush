@@ -1,15 +1,17 @@
 import {
-  BALL_R, TRAIL_LEN, TRAIL_BUF, FEVER_COMBO, BOARD_Y, CELL, COLS, DANGER_Y, FLOOR_Y, GRID_ROWS, LAUNCH_X, LAUNCH_Y, ROWS_PER_LEVEL,
-  SAFE_ROWS, TOP_Y, WORLD_H, WORLD_W,
+  BALL_R, BLOCK_INSET, TRAIL_BUF, FEVER_COMBO, BOARD_Y, CELL, COLS, DANGER_Y, FLOOR_Y, GRID_ROWS, LAUNCH_X, LAUNCH_Y, ROWS_PER_LEVEL,
+  SAFE_ROWS, TOP_Y, WORLD_H, WORLD_W, HP_MAX, BOSS_COL, BALL_SPEED,
 } from '../core/constants';
 import { BLOCK_SIZE, Game, blockLeft, blockTop } from '../core/game';
 import { castRay, Ray } from '../core/aim';
-import { BLOCK_TYPES, BlockType, Phase } from '../core/types';
+import { Ball, BLOCK_TYPES, BlockType, Phase } from '../core/types';
+import type { SkinId } from '../core/meta';
+import { SkinLook, skinLook } from './skins';
 import { stepCount } from './countup';
 import { ParticlePool, PK } from './particles';
 import { applyTheme, DANGER, DIM, INK, LIVE, SHIELD_GOLD, SPECTRUM, TYPE_CSS, TYPE_RGB } from './palette';
 import { Theme } from './themes';
-import { bakeBlocks, bakeGlow, bakeGrain, bakeLogoPrism, bakeVignette, BlockSprites, Sprite } from './sprites';
+import { bakeBlocks, bakeCore, bakeGlow, bakeGrain, bakeLogoPrism, bakeShardHead, bakeStarHead, bakeVignette, BlockSprites, Sprite } from './sprites';
 
 const TAU = Math.PI * 2;
 const FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans KR", sans-serif';
@@ -54,6 +56,10 @@ export interface HudInfo {
   hint: string;
   /** HUD label for the fever gauge */
   feverLabel: string;
+  /** centre-top fever chip text: [×2, ×3] (pre-built) */
+  feverChip: [string, string];
+  /** boss bar label ("CORE") */
+  coreLabel: string;
 }
 
 export interface AimState {
@@ -120,8 +126,28 @@ export class Renderer {
   private bgFrame = 0;
   private bgLevel = -1;
   private fontCache = new Map<number, string>();
+  /** 1-frame white flash at the moment fever starts */
+  private whiteFrame = false;
+  /** active ball skin (look table) + its baked sprites */
+  skin: SkinLook = skinLook('orb');
+  private skinGlow: Sprite | null = null;
+  private starHead!: Sprite;
+  private shardHead!: Sprite;
+  private sparkAcc = 0;
+  /** cosmetics preview: one simulated ball bouncing in a 600×220 box (allocated once) */
+  private readonly pvBall: Ball = {
+    active: true, x: 120, y: 80, px: 120, py: 80, vx: 520, vy: 380, temp: false,
+    trail: new Float32Array(TRAIL_BUF * 2), trailHead: 0, trailLen: 0, dmgAcc: 0, chain: 0,
+  };
+  private readonly pvBalls: Ball[] = [this.pvBall];
+  private readonly pvParticles = new ParticlePool(80);
+  private pvTrailT = 0;
+  private pvTime = 0;
+  private core!: Sprite;
   private bestStr = '';
   private bestVal = -1;
+  private lvStr = '';
+  private lvVal = -1;
 
   constructor(readonly canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext('2d', { alpha: false })!;
@@ -138,6 +164,8 @@ export class Renderer {
     this.logo = bakeLogoPrism(512);
     this.vignette = bakeVignette();
     this.grain = bakeGrain();
+    this.starHead = bakeStarHead(64);
+    this.shardHead = bakeShardHead(64);
     for (let i = 0; i < MAX_POPUPS; i++) {
       this.popups.push({ active: false, x: 0, y: 0, text: '', life: 0, max: 1, size: 30, color: INK, big: false, tag: 0 });
     }
@@ -164,8 +192,17 @@ export class Renderer {
     const n = parseInt(th.accent.slice(1), 16);
     this.glowAccent = bakeGlow(128, [(n >> 16) & 255, (n >> 8) & 255, n & 255]);
     this.blocks = bakeBlocks(BLOCK_SIZE, this.scale);
+    this.core = bakeCore(CELL * 2 - 10, this.scale);
     this.bgFrame = 0;
     this.bgLevel = -1;
+    this.setSkin(this.skin.id);
+  }
+
+  /** Ball skin: swaps the look table + re-bakes its head glow (theme-tinted when the skin has none). */
+  setSkin(id: SkinId): void {
+    this.skin = skinLook(id);
+    const gl = this.skin.glow;
+    this.skinGlow = gl ? bakeGlow(128, gl) : null;
   }
 
   setInsets(t: number, r: number, b: number, l: number): void {
@@ -187,6 +224,7 @@ export class Renderer {
     this.ox = l * this.dpr + (aw - WORLD_W * this.scale) / 2;
     this.oy = t * this.dpr + (ah - WORLD_H * this.scale) / 2;
     this.blocks = bakeBlocks(BLOCK_SIZE, this.scale);
+    this.core = bakeCore(CELL * 2 - 10, this.scale);
     this.bg.width = Math.max(1, Math.ceil(this.canvas.width / 4));
     this.bg.height = Math.max(1, Math.ceil(this.canvas.height / 4));
     this.bgFrame = 0;
@@ -225,6 +263,7 @@ export class Renderer {
   setFever(on: boolean): void {
     this.feverOn = on;
     if (on) {
+      this.whiteFrame = true; // one full white frame, then the usual flash decay
       this.flash(0.35);
       this.edgeSweep();
     }
@@ -238,6 +277,21 @@ export class Renderer {
       const p = this.particles.spawn(PK.Ray, x, y, 0, 0, 0.18, 90, '#ffffff');
       if (p) p.rot = Math.random() * TAU;
     }
+  }
+
+  /** SHIELD hit: two staggered gold rings (water-ripple read) */
+  ripple(x: number, y: number, color: string): void {
+    this.particles.spawn(PK.Ring, x, y, 0, 0, 0.32, 70, color);
+    if (this.quality > 0) this.particles.spawn(PK.Ring, x, y, 0, 0, 0.5, 110, color);
+  }
+
+  /** BOSS CORE break: spectral rings sweep the whole board (7 / 3 / 1 by quality) */
+  prismWave(x: number, y: number): void {
+    const n = this.quality === 2 ? SPECTRUM.length : this.quality === 1 ? 3 : 1;
+    for (let i = 0; i < n; i++) {
+      this.particles.spawn(PK.Ring, x, y, 0, 0, 0.55 + i * 0.07, 700 + i * 60, SPECTRUM[(i * 2) % SPECTRUM.length]!);
+    }
+    this.edgeSweep();
   }
 
   /** PERFECT: a light sweep runs around the board edge */
@@ -390,6 +444,8 @@ export class Renderer {
     const g = this.ctx;
     this.drawBackground(mode === 'title' ? 0 : game.level);
     const fever = mode === 'play' && this.feverA > 0.01;
+    // quality 2: spectral backdrop + orbiting border glow; below that only the viewport vignette
+    // (DOM, .fever-fx) + HUD chip + background tint stay — the glow heads go
     if (fever && this.quality === 2) this.drawFeverBackdrop();
     this.worldTransform(true);
     if (mode === 'title') {
@@ -404,14 +460,21 @@ export class Renderer {
     }
     this.drawParticles();
     if (this.sweepT > 0 && mode !== 'title') this.drawSweep();
-    if (fever) this.drawFeverBorder();
+    if (fever && this.quality === 2) this.drawFeverBorder();
     if (this.ring2.active && mode === 'play') this.drawTutorialRing();
     this.drawPopups();
     if (mode !== 'title') {
       this.worldTransform(false);
       this.drawHud(game, hud);
     }
-    if (this.flashA > 0.01) {
+    if (this.whiteFrame) {
+      this.whiteFrame = false;
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      g.globalAlpha = this.shakeScale < 1 ? 0.45 : 0.85; // reduced-motion setting softens it
+      g.fillStyle = '#ffffff';
+      g.fillRect(0, 0, this.canvas.width, this.canvas.height);
+      g.globalAlpha = 1;
+    } else if (this.flashA > 0.01) {
       g.setTransform(1, 0, 0, 1, 0, 0);
       g.globalCompositeOperation = 'lighter';
       g.globalAlpha = this.flashA * 0.35;
@@ -427,7 +490,7 @@ export class Renderer {
     const w = this.canvas.width, h = this.canvas.height, t = this.time;
     if (this.bgFrame-- <= 0 || level !== this.bgLevel) {
       // slow gradient shift: two huge tinted glows drifting (baked at 1/4 res, every 4th frame)
-      this.bgFrame = 3;
+      this.bgFrame = this.feverA > 0.01 ? 1 : 3; // fever tint moves → re-bake every other frame
       this.bgLevel = level;
       const b = this.bg.getContext('2d')!;
       const bw = this.bg.width, bh = this.bg.height;
@@ -441,6 +504,14 @@ export class Renderer {
       b.drawImage(this.glowBlue, bw * (0.25 + 0.2 * Math.sin(t * 0.07)) - big / 2, bh * (0.2 + 0.1 * Math.cos(t * 0.05)) - big / 2, big, big);
       b.globalAlpha = 0.16 + Math.min(0.12, level * 0.01);
       b.drawImage(this.glowViolet, bw * (0.8 + 0.15 * Math.cos(t * 0.06)) - big / 2, bh * (0.85 + 0.1 * Math.sin(t * 0.045)) - big / 2, big, big);
+      if (this.feverA > 0.01) {
+        // PRISM OVERDRIVE: the whole background slides toward magenta (top) / cyan (bottom)
+        const fa = this.feverA;
+        b.globalAlpha = 0.42 * fa;
+        b.drawImage(this.glowSpec[6]!, bw * (0.3 + 0.15 * Math.sin(t * 0.8)) - big / 2, bh * 0.15 - big / 2, big, big);
+        b.globalAlpha = 0.36 * fa;
+        b.drawImage(this.glowSpec[4]!, bw * (0.7 - 0.15 * Math.sin(t * 0.7)) - big / 2, bh * 0.9 - big / 2, big, big);
+      }
     }
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.globalAlpha = 1;
@@ -513,13 +584,14 @@ export class Renderer {
     g.strokeStyle = DANGER;
     g.globalAlpha = 0.25 + pulse * 0.6;
     g.lineWidth = 3;
-    g.setLineDash([14, 12]);
+    g.setLineDash(DASH_DANGER);
     g.lineDashOffset = -this.time * 30;
     g.beginPath();
     g.moveTo(0, DANGER_Y);
     g.lineTo(WORLD_W, DANGER_Y);
     g.stroke();
-    g.setLineDash([]);
+    g.setLineDash(NO_DASH);
+    g.lineDashOffset = 0;
     if (pulse > 0) {
       g.globalAlpha = pulse * 0.5;
       g.drawImage(this.glowRed, -100, DANGER_Y - 60, WORLD_W + 200, 120);
@@ -544,7 +616,7 @@ export class Renderer {
     for (let r = 0; r < GRID_ROWS; r++) {
       for (let c = 0; c < COLS; c++) {
         const b = game.cell(r, c);
-        if (!b.alive) continue;
+        if (!b.alive || b.type === BlockType.Core) continue; // the core is drawn once as a 2×2 below
         const x = blockLeft(c), y = blockTop(r) + off;
         let spr = bs.normal[b.type]!;
         if (b.type === BlockType.Tough && b.hp * 2 <= b.maxHp) spr = bs.cracked;
@@ -561,11 +633,14 @@ export class Renderer {
         }
         const guarded = game.isProtected(r, c);
         if (guarded) {
+          // v1.4.0: gold rim + marching gold dashed border = "protected, can't break yet"
           g.globalCompositeOperation = 'lighter';
           g.globalAlpha = 0.75 + 0.25 * Math.sin(this.time * 5 + c + r);
           g.drawImage(bs.guard, x - padW, y - padW, spriteW, spriteW);
-          g.globalAlpha = 1;
           g.globalCompositeOperation = 'source-over';
+          g.globalAlpha = 0.95;
+          this.dashedRect(x - 5, y - 5, BLOCK_SIZE + 10, BLOCK_SIZE + 10);
+          g.globalAlpha = 1;
         }
         if (b.type === BlockType.Mirror) {
           // slow sheen drifting across the face; brighter right after a bounce
@@ -596,6 +671,100 @@ export class Renderer {
         }
       }
     }
+    if (game.bossActive) this.drawCore(game, off);
+    this.drawShieldLinks(game, off);
+  }
+
+  /** marching gold dashes around a rect (shield protection) — cached dash array, no allocation */
+  private dashedRect(x: number, y: number, w: number, h: number): void {
+    const g = this.ctx;
+    g.strokeStyle = SHIELD_GOLD;
+    g.lineWidth = 3;
+    g.setLineDash(DASH_GUARD);
+    g.lineDashOffset = -this.time * 26;
+    g.strokeRect(x, y, w, h);
+    g.setLineDash(NO_DASH);
+    g.lineDashOffset = 0;
+  }
+
+  /** thin gold threads from each SHIELD to every block it protects (only the gap between them) */
+  private drawShieldLinks(game: Game, off: number): void {
+    const g = this.ctx;
+    let any = false;
+    for (let r = 0; r < GRID_ROWS; r++) {
+      for (let c = 0; c < COLS; c++) {
+        const s = game.cell(r, c);
+        if (!s.alive || s.type !== BlockType.Shield) continue;
+        const sx = c * CELL + CELL / 2, sy = BOARD_Y + r * CELL + CELL / 2 + off;
+        for (let dr = -1; dr <= 1; dr++) {
+          const rr = r + dr;
+          if (rr < 0 || rr >= GRID_ROWS) continue;
+          for (let dc = -1; dc <= 1; dc++) {
+            const cc = c + dc;
+            if ((dr === 0 && dc === 0) || cc < 0 || cc >= COLS) continue;
+            const n = game.cell(rr, cc);
+            if (!n.alive || n.type === BlockType.Shield || n.type === BlockType.Mirror) continue;
+            if (!any) {
+              any = true;
+              g.globalCompositeOperation = 'lighter';
+              g.strokeStyle = SHIELD_GOLD;
+              g.lineWidth = 2.5;
+              g.globalAlpha = 0.55 + 0.25 * Math.sin(this.time * 4);
+              g.beginPath();
+            }
+            const ex = sx + dc * CELL, ey = sy + dr * CELL;
+            g.moveTo(sx + (ex - sx) * 0.36, sy + (ey - sy) * 0.36);
+            g.lineTo(sx + (ex - sx) * 0.64, sy + (ey - sy) * 0.64);
+          }
+        }
+      }
+    }
+    if (any) {
+      g.stroke();
+      g.globalAlpha = 1;
+      g.globalCompositeOperation = 'source-over';
+    }
+  }
+
+  /** BOSS CORE: one 2×2 sprite + rotating spectral ring + big hp, gold dashes when shielded */
+  private drawCore(game: Game, off: number): void {
+    const g = this.ctx;
+    const k = 1 / this.scale;
+    const size = CELL * 2 - BLOCK_INSET * 2;
+    const x = blockLeft(BOSS_COL), y = blockTop(game.bossRow) + off;
+    const cx = x + size / 2, cy = y + size / 2;
+    const top = game.cell(game.bossRow, BOSS_COL);
+    const pulse = 1 + 0.025 * Math.sin(this.time * 5) + top.flash * 0.5;
+    const w = (this.core.width * k) * pulse;
+    g.drawImage(this.core, cx - w / 2, cy - w / 2, w, w);
+    // inner spectral ring: 7 arcs, rotating
+    g.globalCompositeOperation = 'lighter';
+    g.lineWidth = 6;
+    const rot = this.time * 1.4;
+    for (let i = 0; i < SPECTRUM.length; i++) {
+      g.strokeStyle = SPECTRUM[i]!;
+      g.globalAlpha = 0.7;
+      const a0 = rot + (i * TAU) / SPECTRUM.length;
+      g.beginPath();
+      g.arc(cx, cy, size * 0.33, a0, a0 + TAU / SPECTRUM.length - 0.12);
+      g.stroke();
+    }
+    g.globalAlpha = 0.35 + 0.25 * Math.sin(this.time * 3);
+    g.drawImage(this.glowType[BlockType.Core]!, cx - size * 0.45, cy - size * 0.45, size * 0.9, size * 0.9);
+    if (top.flash > 0) {
+      g.globalAlpha = Math.min(1, top.flash * 8) * 0.8;
+      g.fillStyle = '#ffffff';
+      g.fillRect(x + 8, y + 8, size - 16, size - 16);
+    }
+    g.globalAlpha = 1;
+    g.globalCompositeOperation = 'source-over';
+    if (game.coreProtected()) this.dashedRect(x - 5, y - 5, size + 10, size + 10);
+    g.font = this.font(58);
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillStyle = game.coreProtected() && game.bossHp < game.bossMaxHp ? SHIELD_GOLD : INK;
+    g.fillText(NUM[Math.max(0, game.bossHp)] ?? '', cx, cy + 3);
+    g.font = this.font(34);
   }
 
   private drawAim(game: Game, aim: AimState): void {
@@ -608,10 +777,11 @@ export class Renderer {
     g.fillStyle = '#bfefff';
     const step = 26;
     const phase = (this.time * 90) % step;
+    const dot = aim.hover ? 5 : 4.2; // mouse hover: slightly bolder guide
     for (let d = phase; d < d1; d += step) {
       g.globalAlpha = 0.85 - (d / d1) * 0.35;
       g.beginPath();
-      g.arc(sx + aim.dx * d, sy + aim.dy * d, 4.2, 0, TAU);
+      g.arc(sx + aim.dx * d, sy + aim.dy * d, dot, 0, TAU);
       g.fill();
     }
     for (let d = step - ((d1 - phase) % step); d < d2; d += step) {
@@ -631,6 +801,23 @@ export class Renderer {
     g.stroke();
     if (aim.hover) {
       // desktop hover: aim-point ring at the first contact (mouse users see the shot before clicking)
+      // + the launch angle (cached strings) next to the launcher
+      const deg = Math.round(Math.atan2(-aim.dy, aim.dx) / (Math.PI / 180));
+      g.globalCompositeOperation = 'source-over';
+      g.globalAlpha = 0.95;
+      g.font = this.font(24);
+      g.textAlign = aim.dx >= 0 ? 'right' : 'left';
+      g.textBaseline = 'middle';
+      g.fillStyle = '#bfefff';
+      g.fillText(DEGS[deg] ?? '', LAUNCH_X + (aim.dx >= 0 ? -34 : 34), LAUNCH_Y - 44);
+      // short protractor arc from horizontal to the aim
+      g.strokeStyle = 'rgba(191,239,255,0.55)';
+      g.lineWidth = 2;
+      g.beginPath();
+      const a = Math.atan2(aim.dy, aim.dx);
+      if (aim.dx >= 0) g.arc(sx, sy, 30, a, 0); else g.arc(sx, sy, 30, Math.PI, a);
+      g.stroke();
+      g.globalCompositeOperation = 'lighter';
       const p = (this.time * 1.6) % 1;
       g.strokeStyle = LIVE.accent;
       g.lineWidth = 3;
@@ -648,24 +835,32 @@ export class Renderer {
   }
 
   private drawBalls(game: Game, alpha: number): void {
-    const g = this.ctx;
+    this.drawBallList(this.ctx, game.balls, alpha, game.fever || this.feverA > 0.5);
+  }
+
+  /**
+   * Trails + heads for a ball list in the active skin. Tapered trails are batched by segment index
+   * (one stroke per segment per pass, not per ball). Shared by the board and the cosmetics preview.
+   */
+  private drawBallList(g: CanvasRenderingContext2D, balls: readonly Ball[], alpha: number, fever: boolean): void {
+    const sk = this.skin;
+    const q = this.quality;
     g.globalCompositeOperation = 'lighter';
     g.lineCap = 'round';
-    // tapered trails, batched by segment index: 7 strokes per colour total instead of 7 per ball
-    // ~0.4s of path (TRAIL_LEN samples) so the eye can follow where a shot went
     // ring holds TRAIL_BUF samples; fever draws all of them (1.5× the normal TRAIL_LEN)
     const TB = TRAIL_BUF;
-    const N = game.fever || this.feverA > 0.5 ? TRAIL_BUF : TRAIL_LEN;
+    const N = fever ? TRAIL_BUF : Math.min(TRAIL_BUF, sk.trailLen);
     for (let pass = 0; pass < 2; pass++) {
       const temp = pass === 1;
-      g.strokeStyle = temp ? LIVE.ballTemp : LIVE.ball;
+      g.strokeStyle = sk.trail ?? (temp ? LIVE.ballTemp : LIVE.ball);
+      const ak = temp && sk.trail ? 0.7 : 1;
       for (let i = 1; i <= N; i++) {
         const f = i / N;
-        g.globalAlpha = 0.05 + f * f * 0.45;
-        g.lineWidth = BALL_R * (0.35 + 1.45 * f);
+        g.globalAlpha = (0.05 + f * f * 0.45) * ak;
+        g.lineWidth = BALL_R * (0.35 + 1.45 * f) * sk.trailW;
         g.beginPath();
         let any = false;
-        for (const b of game.balls) {
+        for (const b of balls) {
           if (!b.active || b.temp !== temp) continue;
           const n = Math.min(N, b.trailLen);
           if (n === 0) continue;
@@ -688,23 +883,150 @@ export class Renderer {
         if (any) g.stroke();
       }
     }
+    // GOLD afterimages: faded copies at older trail samples (quality-scaled)
+    const ghosts = q === 2 ? sk.ghosts : q === 1 ? Math.min(1, sk.ghosts) : 0;
+    if (ghosts > 0 && sk.trail) {
+      g.fillStyle = sk.trail;
+      for (let k = 1; k <= ghosts; k++) {
+        g.globalAlpha = 0.34 * (1 - k / (ghosts + 1));
+        g.beginPath();
+        for (const b of balls) {
+          if (!b.active || b.trailLen <= k * 4) continue;
+          const gi = ((b.trailHead - 1 - k * 4 + 2 * TB) % TB) * 2;
+          g.moveTo(b.trail[gi]! + BALL_R, b.trail[gi + 1]!);
+          g.arc(b.trail[gi]!, b.trail[gi + 1]!, BALL_R, 0, TAU);
+        }
+        g.fill();
+      }
+    }
     g.globalAlpha = 0.9;
-    for (const b of game.balls) {
+    for (const b of balls) {
       if (!b.active) continue;
       const x = b.px + (b.x - b.px) * alpha, y = b.py + (b.y - b.py) * alpha;
-      g.drawImage(b.temp ? this.glowType[BlockType.Tough]! : this.glowType[BlockType.Normal]!, x - 34, y - 34, 68, 68);
+      const glow = b.temp ? this.glowType[BlockType.Tough]! : this.skinGlow ?? this.glowType[BlockType.Normal]!;
+      g.drawImage(glow, x - 34, y - 34, 68, 68);
     }
     g.globalAlpha = 1;
+    if (sk.head === 'star' || sk.head === 'shard') {
+      // sprite heads, spun (star) or pointed along the flight path (shard)
+      const spr = sk.head === 'star' ? this.starHead : this.shardHead;
+      const s = BALL_R * (sk.head === 'star' ? 3.2 : 2.6);
+      for (const b of balls) {
+        if (!b.active) continue;
+        const x = b.px + (b.x - b.px) * alpha, y = b.py + (b.y - b.py) * alpha;
+        g.save();
+        g.translate(x, y);
+        g.rotate(sk.head === 'star' ? this.time * 4 : Math.atan2(b.vy, b.vx) + Math.PI / 2);
+        g.drawImage(spr, -s / 2, -s / 2, s, s);
+        g.restore();
+      }
+      g.globalCompositeOperation = 'source-over';
+      return;
+    }
     g.globalCompositeOperation = 'source-over';
-    g.fillStyle = '#ffffff';
+    g.fillStyle = sk.id === 'gold' ? '#fff0c0' : '#ffffff';
     g.beginPath();
-    for (const b of game.balls) {
+    for (const b of balls) {
       if (!b.active) continue;
       const x = b.px + (b.x - b.px) * alpha, y = b.py + (b.y - b.py) * alpha;
       g.moveTo(x + BALL_R, y);
       g.arc(x, y, BALL_R, 0, TAU);
     }
     g.fill();
+    if (sk.rings > 0) {
+      // ORBIT: two tilted rings spinning around the ball (one at quality 0)
+      const rings = q === 0 ? 1 : sk.rings;
+      g.globalCompositeOperation = 'lighter';
+      g.lineWidth = 2.5;
+      for (let i = 0; i < rings; i++) {
+        g.strokeStyle = i === 0 ? '#7ff2ff' : '#c48cff';
+        g.globalAlpha = 0.85;
+        const rot = this.time * (i === 0 ? 3.2 : -2.4) + i * 1.2;
+        g.beginPath();
+        for (const b of balls) {
+          if (!b.active) continue;
+          const x = b.px + (b.x - b.px) * alpha, y = b.py + (b.y - b.py) * alpha;
+          const rx = BALL_R * 2.1, ry = BALL_R * 0.75;
+          g.moveTo(x + Math.cos(rot) * rx, y + Math.sin(rot) * rx);
+          g.ellipse(x, y, rx, ry, rot, 0, TAU);
+        }
+        g.stroke();
+      }
+      g.globalAlpha = 1;
+      g.globalCompositeOperation = 'source-over';
+    }
+  }
+
+  /** skin sparkles (STAR / GOLD): pooled sparks along live balls, × particleScale(), none at quality 0 */
+  tickSkin(balls: readonly Ball[], dt: number, pool: ParticlePool = this.particles): void {
+    const sk = this.skin;
+    if (sk.sparkle <= 0 || this.quality === 0) return;
+    let live = 0;
+    for (const b of balls) if (b.active) live++;
+    if (live === 0) return;
+    this.sparkAcc += dt * sk.sparkle * this.particleScale() * Math.min(live, 12);
+    const glow = sk.id === 'gold' ? BlockType.Shield : BlockType.Prism;
+    let k = 0;
+    while (this.sparkAcc >= 1) {
+      this.sparkAcc -= 1;
+      // round-robin over the live balls
+      let n = (k++ * 7 + ((this.time * 60) | 0)) % live;
+      for (const b of balls) {
+        if (!b.active) continue;
+        if (n-- > 0) continue;
+        pool.spawn(PK.Spark, b.x + (Math.random() - 0.5) * 16, b.y + (Math.random() - 0.5) * 16,
+          (Math.random() - 0.5) * 60, (Math.random() - 0.5) * 60, 0.3 + Math.random() * 0.2, 12 + Math.random() * 10, sk.sparkleColor, glow);
+        break;
+      }
+    }
+  }
+
+  /**
+   * Cosmetics preview: the real skin + theme code path on a small canvas (600×220 world box,
+   * one ball bouncing, its own 80-particle pool). Called per frame only while the screen is open.
+   */
+  drawSkinPreview(cv: HTMLCanvasElement, dt: number): void {
+    const g = cv.getContext('2d');
+    if (!g) return;
+    const W = 600, H = 172;
+    const b = this.pvBall;
+    this.pvTime += dt;
+    b.px = b.x; b.py = b.y;
+    const sub = 4, h = dt / sub;
+    for (let i = 0; i < sub; i++) {
+      b.x += b.vx * h; b.y += b.vy * h;
+      if (b.x < BALL_R + 4) { b.x = BALL_R + 4; b.vx = Math.abs(b.vx); }
+      else if (b.x > W - BALL_R - 4) { b.x = W - BALL_R - 4; b.vx = -Math.abs(b.vx); }
+      if (b.y < BALL_R + 4) { b.y = BALL_R + 4; b.vy = Math.abs(b.vy); }
+      else if (b.y > H - BALL_R) { b.y = H - BALL_R; b.vy = -Math.abs(b.vy); }
+    }
+    const sp = Math.hypot(b.vx, b.vy) || 1;
+    b.vx *= (BALL_SPEED * 0.5) / sp; b.vy *= (BALL_SPEED * 0.5) / sp;
+    this.pvTrailT += dt;
+    while (this.pvTrailT >= 1 / 40) {
+      this.pvTrailT -= 1 / 40;
+      const hh = b.trailHead;
+      b.trail[hh * 2] = b.x; b.trail[hh * 2 + 1] = b.y;
+      b.trailHead = (hh + 1) % TRAIL_BUF;
+      if (b.trailLen < TRAIL_BUF) b.trailLen++;
+    }
+    this.tickSkin(this.pvBalls, dt, this.pvParticles);
+    this.pvParticles.update(dt);
+    const sc = cv.width / W;
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.globalAlpha = 1;
+    g.globalCompositeOperation = 'source-over';
+    g.fillStyle = LIVE.bg;
+    g.fillRect(0, 0, cv.width, cv.height);
+    g.setTransform(sc, 0, 0, sc, 0, 0);
+    // a strip of the theme's blocks under the box (normal, tough, bomb, split, prism, mirror, shield)
+    const bw = 64, pad = (this.blocks.pad / this.scale) * (bw / BLOCK_SIZE);
+    for (let i = 0; i < 7; i++) {
+      const x = 20 + i * ((W - 40 - bw) / 6);
+      g.drawImage(this.blocks.normal[i]!, x - pad, H + 4 - pad, bw + pad * 2, bw + pad * 2);
+    }
+    this.drawParticles(g, this.pvParticles);
+    this.drawBallList(g, this.pvBalls, 1, false);
   }
 
   private drawLauncher(game: Game, mode: Mode): void {
@@ -778,7 +1100,7 @@ export class Renderer {
       g.fillRect(c * CELL + 14, y, CELL - 28, h);
       if ((game.nextHp[c] ?? 1) > 1) {
         g.globalAlpha = 0.55;
-        g.fillRect(c * CELL + 14, y - 5, (CELL - 28) * Math.min(1, game.nextHp[c]! / 30), 3);
+        g.fillRect(c * CELL + 14, y - 5, (CELL - 28) * Math.min(1, game.nextHp[c]! / HP_MAX), 3);
       }
     }
     g.globalAlpha = 1;
@@ -846,9 +1168,7 @@ export class Renderer {
     g.globalCompositeOperation = 'source-over';
   }
 
-  private drawParticles(): void {
-    const g = this.ctx;
-    const P = this.particles;
+  private drawParticles(g: CanvasRenderingContext2D = this.ctx, P: ParticlePool = this.particles): void {
     g.globalCompositeOperation = 'lighter';
     for (let i = 0; i < P.count; i++) {
       const p = P.items[i]!;
@@ -946,13 +1266,16 @@ export class Renderer {
       this.bestVal = bv;
       this.bestStr = `${hud.bestLabel} ${bv}`;
     }
-    g.fillText(this.bestStr, WORLD_W / 2, 128);
+    if (game.fever) this.drawFeverChip(game, hud);
+    else if (!game.bossActive) g.fillText(this.bestStr, WORLD_W / 2, 128); // the boss bar takes this line
+    if (game.bossActive) this.drawBossBar(game, hud);
     // level, top-left
     const lp = this.levelPulse;
     g.textAlign = 'left';
     g.font = this.font(Math.round(30 * (1 + lp * 0.4)));
     g.fillStyle = lp > 0 ? '#fff275' : INK;
-    g.fillText(`${hud.levelLabel} ${game.level}`, 26, 62);
+    if (game.level !== this.lvVal) { this.lvVal = game.level; this.lvStr = `${hud.levelLabel} ${game.level}`; } // formatted only on change
+    g.fillText(this.lvStr, 26, 62);
     const prog = game.rowsCleared % ROWS_PER_LEVEL;
     for (let i = 0; i < ROWS_PER_LEVEL; i++) {
       g.fillStyle = i < prog ? LIVE.accent : 'rgba(160,190,255,0.2)';
@@ -1003,6 +1326,58 @@ export class Renderer {
       rest = (rest - d) / 10;
       g.fillText(DIGITS[d]!, left + (digits - 1 - i) * dw + dw / 2, cy + 4);
     }
+  }
+
+  /**
+   * v1.4.0 centre-top chip (replaces the BEST line during fever, world y 104–131):
+   * "PRISM OVERDRIVE ×2/×3" + remaining-time gauge; blinks in the last second.
+   */
+  private drawFeverChip(game: Game, hud: HudInfo): void {
+    const g = this.ctx;
+    const w = 340, h = 27, x = WORLD_W / 2 - w / 2, y = 104;
+    const left = game.feverLeft;
+    const blink = left < 1 ? (Math.sin(this.time * 22) > 0 ? 1 : 0.3) : 1;
+    const f = Math.max(0, Math.min(1, left / Math.max(0.001, game.feverSpan)));
+    g.globalAlpha = blink;
+    g.fillStyle = 'rgba(24,8,44,0.82)';
+    pill(g, x, y, w, h);
+    g.fill();
+    g.strokeStyle = SPECTRUM[((this.time * 6) | 0) % SPECTRUM.length]!;
+    g.lineWidth = 2.5;
+    g.stroke();
+    // gauge along the chip's bottom edge
+    const gw = w - 36, gx = x + 18, gy = y + h - 7;
+    g.fillStyle = 'rgba(255,255,255,0.14)';
+    g.fillRect(gx, gy, gw, 3);
+    const seg = 7, sw = gw / seg, fill = gw * f;
+    for (let i = 0; i < seg && i * sw < fill; i++) {
+      g.fillStyle = SPECTRUM[(i + ((this.time * 8) | 0)) % SPECTRUM.length]!;
+      g.fillRect(gx + i * sw, gy, Math.min(sw, fill - i * sw), 3);
+    }
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.font = this.font(17);
+    g.fillStyle = '#ffffff';
+    g.fillText(game.scoreMult >= 3 ? hud.feverChip[1] : hud.feverChip[0], WORLD_W / 2, y + 11);
+    g.globalAlpha = 1;
+  }
+
+  /** BOSS CORE hp bar in the HUD band (world y 134–140), under the score / fever chip, above the preview strip */
+  private drawBossBar(game: Game, hud: HudInfo): void {
+    const g = this.ctx;
+    const w = 260, x = WORLD_W / 2 - w / 2 + 30, y = 134, h = 6;
+    const f = Math.max(0, Math.min(1, game.bossHp / Math.max(1, game.bossMaxHp)));
+    g.textAlign = 'right';
+    g.textBaseline = 'middle';
+    g.font = this.font(15);
+    g.fillStyle = TYPE_CSS[BlockType.Core];
+    g.fillText(hud.coreLabel, x - 10, y + h / 2 + 1);
+    g.fillStyle = 'rgba(255,70,200,0.18)';
+    g.fillRect(x, y, w, h);
+    g.fillStyle = game.coreProtected() ? SHIELD_GOLD : TYPE_CSS[BlockType.Core];
+    g.globalAlpha = 0.75 + 0.25 * Math.sin(this.time * 6);
+    g.fillRect(x, y, w * f, h);
+    g.globalAlpha = 1;
   }
 
   /** top-left, under the level pips: combo → 5 gauge before fever, remaining time during it */
@@ -1082,6 +1457,10 @@ const SHARDS_BY_TYPE = [10, 13, 14, 9, 12, 12, 13];
 const DIGITS = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
 const NUM: string[] = Array.from({ length: 256 }, (_, i) => String(i));
 const BALLS: string[] = Array.from({ length: 64 }, (_, i) => `×${i}`);
+const DEGS: string[] = Array.from({ length: 181 }, (_, i) => `${i}°`);
+const DASH_GUARD = [12, 8];
+const NO_DASH: number[] = [];
+const DASH_DANGER = [14, 12];
 
 function easeOutBack(t: number): number {
   // t goes 1 → 0 while descending; offset = -CELL * f(t)
@@ -1089,4 +1468,16 @@ function easeOutBack(t: number): number {
   const c1 = 1.4, c3 = c1 + 1;
   const e = 1 + c3 * Math.pow(u - 1, 3) + c1 * Math.pow(u - 1, 2);
   return 1 - e;
+}
+
+/** rounded pill path (manual arcs: CanvasRenderingContext2D.roundRect is missing on older WebViews) */
+function pill(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number): void {
+  const r = h / 2;
+  g.beginPath();
+  g.moveTo(x + r, y);
+  g.lineTo(x + w - r, y);
+  g.arc(x + w - r, y + r, r, -Math.PI / 2, Math.PI / 2);
+  g.lineTo(x + r, y + h);
+  g.arc(x + r, y + r, r, Math.PI / 2, (3 * Math.PI) / 2);
+  g.closePath();
 }

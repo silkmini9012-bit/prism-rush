@@ -9,7 +9,7 @@ android {
         targetSdkVersion rootProject.ext.targetSdkVersion
         // CI passes the run number so every APK installs over the previous one (same key required)
         versionCode((System.getenv("PRISM_VERSION_CODE") ?: "1").toInteger())
-        versionName System.getenv("PRISM_VERSION_NAME") ?: "1.3.1"
+        versionName System.getenv("PRISM_VERSION_NAME") ?: "1.4.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
