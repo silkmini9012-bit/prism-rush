@@ -107,7 +107,7 @@ const run = (o: Partial<RunSubmission> = {}): RunSubmission => ({
     maxScoreFor(5, 240_000) < cap * 4 && maxScoreFor(5, 30_000) === cap);
   check('verify: same seed twice → duplicate-seed', checkRun(run(), true) === 'duplicate-seed');
   check('verify: malformed runs → bad-shape', checkRun(run({ score: -1 }), false) === 'bad-shape' && checkRun(run({ level: 0 }), false) === 'bad-shape' &&
-    checkRun(run({ maxCombo: 10 }), false) === 'bad-shape' && checkRun(run({ score: 1.5 }), false) === 'bad-shape' &&
+    checkRun(run({ maxCombo: 100 }), false) === 'bad-shape' && checkRun(run({ maxCombo: 42 }), false) !== 'bad-shape' && checkRun(run({ score: 1.5 }), false) === 'bad-shape' &&
     checkRun({ ...run(), mode: 'evil' as 'daily' }, false) === 'bad-shape');
   check('seedToInt: daily key verbatim, casual hash fits int4', seedToInt('20261201') === 20261201 &&
     seedToInt('20261201-5') >= 0 && seedToInt('20261201-5') <= 0x7fffffff && seedToInt('20261201-5') !== seedToInt('20261201-6'));

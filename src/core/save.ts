@@ -159,7 +159,7 @@ export function migrate(raw: unknown): Save {
   };
   const rc = obj(r.records);
   out.records = {
-    maxCombo: Math.min(9, num(rc.maxCombo)), maxLevel: num(rc.maxLevel), prisms: num(rc.prisms), bombs: num(rc.bombs), perfects: num(rc.perfects),
+    maxCombo: Math.min(99, num(rc.maxCombo)), maxLevel: num(rc.maxLevel), prisms: num(rc.prisms), bombs: num(rc.bombs), perfects: num(rc.perfects),
     splits: num(rc.splits, num(rc.prisms)),
   };
   const up = obj(r.upgrades);

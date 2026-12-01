@@ -1,4 +1,4 @@
-import { BOSS_COL, BOSS_EVERY, BOSS_HP_BASE, BOSS_HP_MAX, BOSS_HP_STEP, COLS, HP_MAX, MIRROR_LEVEL, SHIELD_LEVEL, START_ROWS } from './constants';
+import { BOSS_COL, BOSS_EVERY, BOSS_HP_BASE, BOSS_HP_MAX, BOSS_HP_STEP, COLS, HP_CAP_FROM, HP_CAP_STEP, HP_MAX, MIRROR_LEVEL, SHIELD_LEVEL, START_ROWS } from './constants';
 import { hashString, mulberry32 } from './rng';
 import { BLOCK_HP, BlockType } from './types';
 
@@ -27,7 +27,7 @@ export interface LevelParams {
  * hp multiplier growth per level from LV3. v1.4.0: 2.8 → 1.6 and every NORMAL/TOUGH block is capped
  * at HP_MAX (12) — LV8 boards used to show 20–36 hp blocks (tuned with `npm run sim`, see README).
  */
-export const HP_TIER_SLOPE = 1.6;
+export const HP_TIER_SLOPE = 2.4;
 /** opening rows (the pre-filled board) are 5–6 of 7 cells (71–86%) so the first shot can't whiff */
 export const OPENING_MIN = 5;
 /** stage 5 gimmick rates at their first level (tuned with `npm run sim`) */
@@ -36,6 +36,11 @@ export const SHIELD_BASE = 0.14;
 /** filler rows (density floor) use row numbers far above anything a run reaches */
 export const FILL_ROW_BASE = 1 << 20;
 
+/** NORMAL/TOUGH hp cap for a level: 12 up to LV10, then +HP_CAP_STEP per level (max 255) */
+export function hpCap(level: number): number {
+  return Math.min(255, level <= HP_CAP_FROM ? HP_MAX : HP_MAX + HP_CAP_STEP * (level - HP_CAP_FROM));
+}
+
 export function levelParams(level: number): LevelParams {
   const L = Math.max(1, level) - 1;
   return {
@@ -43,7 +48,7 @@ export function levelParams(level: number): LevelParams {
     // v1.1.1: LV1–2 are hp1-only (no TOUGH, no hp tiers) so early shots always break something
     tough: level < 3 ? 0 : Math.min(0.1 + 0.07 * (L - 1), 0.55),
     bomb: Math.min(0.06 + 0.008 * L, 0.11),
-    split: Math.max(0.45 - 0.02 * L, 0.3), // chance a row carries its single SPLIT block
+    split: Math.max(0.45 - 0.035 * L, 0.18), // chance a row carries its single SPLIT block
     prism: Math.min(0.06 + 0.01 * L, 0.14),
     pressure: Math.max(1, 3 - L),
     hpTiers: level < 3 ? 1 : 1 + (L - 1) * HP_TIER_SLOPE,
@@ -143,7 +148,7 @@ export function generateRow(
     out[c] = t;
     // Specials stay one-hit (their payoff is the effect); NORMAL/TOUGH get the level hp tier.
     const tier = t === BlockType.Normal || t === BlockType.Tough ? 1 + Math.floor(rng() * p.hpTiers) : 1;
-    hpOut[c] = Math.min(HP_MAX, BLOCK_HP[t] * tier);
+    hpOut[c] = Math.min(hpCap(level), BLOCK_HP[t] * tier);
   }
   // At most one SPLIT (+1 ball) per row keeps ball growth roughly linear.
   if (rng() < p.split) {
@@ -211,7 +216,8 @@ export function generateBossRow(seed: string, rowNumber: number, level: number, 
   for (let c = 0; c < COLS; c++) { out[c] = -1; hpOut[c] = 0; }
   out[BOSS_COL] = out[BOSS_COL + 1] = BlockType.Core;
   hpOut[BOSS_COL] = hpOut[BOSS_COL + 1] = core;
-  const tier = (): number => Math.min(HP_MAX, BLOCK_HP[BlockType.Tough] * (1 + Math.floor(rng() * p.hpTiers)));
+  const cap = hpCap(level);
+  const tier = (): number => Math.min(cap, BLOCK_HP[BlockType.Tough] * (1 + Math.floor(rng() * p.hpTiers)));
   for (const c of [BOSS_COL - 1, BOSS_COL + 2]) { out[c] = BlockType.Tough; hpOut[c] = tier(); }
   if (round >= 2) {
     const c = rng() < 0.5 ? BOSS_COL - 1 : BOSS_COL + 2;
@@ -227,7 +233,7 @@ export function generateBossRow(seed: string, rowNumber: number, level: number, 
     const r = rng();
     if (r < 0.25) continue;
     out[c] = r < 0.25 + p.bomb * 3 ? BlockType.Bomb : BlockType.Normal;
-    hpOut[c] = out[c] === BlockType.Bomb ? 1 : Math.min(HP_MAX, 1 + Math.floor(rng() * p.hpTiers));
+    hpOut[c] = out[c] === BlockType.Bomb ? 1 : Math.min(cap, 1 + Math.floor(rng() * p.hpTiers));
   }
   if (level >= MIRROR_LEVEL && rng() < 0.5) {
     const c = outer[Math.floor(rng() * outer.length)]!;

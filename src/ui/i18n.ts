@@ -211,7 +211,7 @@ const en = {
   fever: 'FEVER',
   tipFever: 'OVERDRIVE: 6 s of ×2 points (×3 at combo 9) — combos extend it',
   tipMirror: 'MIRROR: unbreakable, perfect bounce — only bombs break it',
-  tipShield: 'SHIELD: gold-dashed blocks can’t break — break the shield first',
+  tipShield: 'SHIELD: gold-dashed blocks can’t break — at 0 they pass hits to the shield',
   exitArm: 'Press back again to exit',
   autoPaused: 'Paused while you were away — tap Resume to continue',
   mp_count: '{p} / {n}',
@@ -243,6 +243,22 @@ const en = {
   selected: 'In use',
   skinUnlocked: 'New ball skin: {name}',
   skinBought: 'GOLD skin unlocked',
+  // v1.5.0
+  comboMult: '×{m} points',
+  lvNew_tough: 'TOUGH blocks join the wall',
+  lvNew_mirror: 'MIRROR blocks appear',
+  lvNew_shield: 'SHIELD blocks appear',
+  lvNew_boss: 'BOSS CORE incoming!',
+  lvNew_hp: 'Blocks get tougher',
+  lvPower: '⚡ OVERCHARGE {n} online — balls hit harder',
+  loadout: 'LAB {n}',
+  labRank: 'Lab rank {n} / {max}',
+  labLevelUp: 'LEVEL UP!',
+  sb_score: 'Score',
+  sb_rows: 'Rows cleared',
+  sb_level: 'Level reached',
+  sb_boss: 'Boss cores',
+  sb_bonus: 'Shard Magnet & bonus',
 };
 
 type Dict = typeof en;
@@ -458,7 +474,7 @@ const ko: Dict = {
   fever: '피버',
   tipFever: '오버드라이브: 6초간 점수 ×2 (콤보 9 ×3) · 콤보로 연장',
   tipMirror: '미러: 어떤 각도든 반사만 · 폭탄으로만 깨져요',
-  tipShield: '방패: 금색 점선 블록은 방패를 먼저 부숴야 깨져요',
+  tipShield: '방패: 금색 점선 블록은 0이 되면 맞은 피해를 방패에 넘겨요',
   exitArm: '한 번 더 누르면 종료돼요',
   autoPaused: '자리를 비운 동안 일시정지했어요 — 계속을 눌러 이어가세요',
   mp_count: '{p} / {n}개',
@@ -490,6 +506,22 @@ const ko: Dict = {
   selected: '사용 중',
   skinUnlocked: '새 볼 스킨: {name}',
   skinBought: '골드 스킨 해금',
+  // v1.5.0
+  comboMult: '점수 ×{m}',
+  lvNew_tough: '단단한 블록 등장',
+  lvNew_mirror: '미러 블록 등장',
+  lvNew_shield: '방패 블록 등장',
+  lvNew_boss: '보스 코어 접근!',
+  lvNew_hp: '블록이 더 단단해져요',
+  lvPower: '⚡ 오버차지 {n}단계 가동 — 공이 더 세게 때려요',
+  loadout: '랩 {n}',
+  labRank: '랩 등급 {n} / {max}',
+  labLevelUp: '레벨 업!',
+  sb_score: '점수',
+  sb_rows: '지운 줄',
+  sb_level: '도달 레벨',
+  sb_boss: '보스 코어',
+  sb_bonus: '파편 자석 · 보너스',
 };
 
 export const lang: 'ko' | 'en' = (navigator.language || 'en').toLowerCase().startsWith('ko') ? 'ko' : 'en';

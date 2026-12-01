@@ -28,7 +28,9 @@ insert into results select '20,000 ms accepted', (public.submit_run('casual', 2,
 insert into results select 'score = cap accepted', (public.submit_run('casual', 3, public.max_score_for(5, 60000)::int, 5, 3, 60000, 't') ->> 'verified')::boolean;
 insert into results select 'score = cap+1 rejected', (public.submit_run('casual', 4, public.max_score_for(5, 60000)::int + 1, 5, 3, 60000, 't') ->> 'reason') = 'score-cap';
 insert into results select 'same seed twice → duplicate', (public.submit_run('casual', 2, 50, 1, 1, 30000, 't') ->> 'reason') = 'duplicate-seed';
-insert into results select 'bad combo → bad-shape', (public.submit_run('casual', 5, 50, 1, 12, 30000, 't') ->> 'reason') = 'bad-shape';
+-- v1.5.0: the combo counts to 99 (verify.ts parity)
+insert into results select 'bad combo (100) → bad-shape', (public.submit_run('casual', 5, 50, 1, 100, 30000, 't') ->> 'reason') = 'bad-shape';
+insert into results select 'combo 42 accepted', (public.submit_run('casual', 6, 50, 1, 42, 30000, 't') ->> 'verified')::boolean;
 insert into results select 'daily run verified', (public.submit_run('daily', 20261201, 900, 2, 2, 45000, 't') ->> 'verified')::boolean;
 -- direct insert of a verified row is blocked by RLS
 do $$ begin

@@ -100,13 +100,32 @@ export function damageBonus(tiers: number, gameLevel: number): number {
  * v1.1.0 used floor(score/40)+rows·3+lv·5 → bot earned ~800–2300/run and maxed the Lab in ~6 runs,
  * because score grows super-linearly with level (hp tiers × combo). √ compresses that growth.
  */
-export const SHARD_SCORE_K = 0.115;
+export const SHARD_SCORE_K = 0.06;
 export const SHARD_ROW = 0.3;
 export const SHARD_LEVEL = 1;
 
 export function shardsForRun(score: number, rowsCleared: number, level: number, shardGainLv = 0): number {
   const base = Math.sqrt(Math.max(0, score)) * SHARD_SCORE_K + rowsCleared * SHARD_ROW + level * SHARD_LEVEL;
   return Math.floor(base * (1 + SHARD_GAIN_STEP * shardGainLv));
+}
+
+/**
+ * v1.5.0 game-over breakdown of shardsForRun: whole-number parts that always add up to the total
+ * (`bonus` = Shard Magnet % + rounding, never negative because Σ floor(parts) ≤ floor(Σ parts)).
+ */
+export function shardBreakdown(score: number, rowsCleared: number, level: number, shardGainLv = 0): { score: number; rows: number; level: number; bonus: number; total: number } {
+  const s = Math.floor(Math.sqrt(Math.max(0, score)) * SHARD_SCORE_K);
+  const r = Math.floor(rowsCleared * SHARD_ROW);
+  const l = Math.floor(level * SHARD_LEVEL);
+  const total = shardsForRun(score, rowsCleared, level, shardGainLv);
+  return { score: s, rows: r, level: l, bonus: total - s - r - l, total };
+}
+
+/** OVERCHARGE tiers live at this game level for the owned damage upgrade level (0–4) */
+export function overchargeTiers(owned: number, gameLevel: number): number {
+  let n = 0;
+  for (let i = 0; i < owned && i < DAMAGE_THRESHOLDS.length; i++) if (gameLevel >= DAMAGE_THRESHOLDS[i]!) n++;
+  return n;
 }
 
 export function totalPurchases(levels: UpgradeLevels): number {

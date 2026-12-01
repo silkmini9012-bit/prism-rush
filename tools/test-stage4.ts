@@ -139,7 +139,7 @@ function runTurn(g: Game): Map<Ev, number> {
   check('save v3: haptics true → strong (2), new settings defaulted', migrate({ settings: { haptics: true } }).settings.haptics === 2 &&
     m.settings.preview === true && m.settings.quality === 'auto' && m.settings.reduceShake === false);
   check('save v3: invalid quality / haptics clamped', migrate({ settings: { quality: 'ultra', haptics: 9 } }).settings.quality === 'auto' && migrate({ settings: { haptics: 9 } }).settings.haptics === 2);
-  check('save v3: records + achievements validated', migrate({ records: { maxCombo: 99, prisms: -4 }, achievements: ['a', 3, 'b'] }).records.maxCombo === 9 &&
+  check('save v3: records + achievements validated', migrate({ records: { maxCombo: 500, prisms: -4 }, achievements: ['a', 3, 'b'] }).records.maxCombo === 99 &&
     migrate({ records: { prisms: -4 } }).records.prisms === 0 && migrate({ achievements: ['a', 3, 'b'] }).achievements.join() === 'a,b');
   check('save v3: round-trip stable', JSON.stringify(migrate(JSON.parse(JSON.stringify(m)))) === JSON.stringify(m));
   const merged = mergeProgress(migrate({ tutorialDone: true, records: { maxLevel: 9 }, achievements: ['x'] }), migrate({ tutorialDone: false, records: { maxLevel: 12, prisms: 5 }, achievements: ['y'] }));

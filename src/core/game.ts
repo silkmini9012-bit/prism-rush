@@ -51,6 +51,8 @@ import {
   BOSS_EVERY,
   BOSS_POINTS,
   BOSS_SHARDS,
+  COMBO_MULT_MAX,
+  FEVER_IDLE,
 } from './constants';
 import { generateBossRow, generateFill, generateRow, levelParams } from './generator';
 import { CellLog } from './daily';
@@ -71,6 +73,12 @@ export function blockTop(row: number): number {
   return BOARD_Y + row * CELL + BLOCK_INSET;
 }
 export const BLOCK_SIZE = CELL - BLOCK_INSET * 2;
+
+/** score multiplier for a combo: ×combo up to 9, then +1 per 2 combos, capped at ×COMBO_MULT_MAX */
+export function comboMult(combo: number): number {
+  const c = Math.max(1, combo | 0);
+  return c <= 9 ? c : Math.min(COMBO_MULT_MAX, 9 + ((c - 9) >> 1));
+}
 
 /**
  * Pure game state + fixed-step simulation. Knows nothing about canvas, audio or DOM.
@@ -111,6 +119,8 @@ export class Game {
   feverLeft = 0;
   /** sim seconds since this fever started (FEVER_MAX caps it) */
   feverAge = 0;
+  /** sim seconds since a ball last hit a block (the fever clock pauses at ≥ FEVER_IDLE) */
+  sinceContact = FEVER_IDLE;
   /** the clock's value when it was last set/extended (HUD bar = feverLeft / feverSpan) */
   feverSpan = FEVER_BASE;
   /** run stats */
@@ -218,6 +228,7 @@ export class Game {
     this.feverLeft = 0;
     this.feverAge = 0;
     this.feverSpan = FEVER_BASE;
+    this.sinceContact = FEVER_IDLE;
     this.fevers = 0;
     this.feverPoints = 0;
     this.refillPending = false;
@@ -286,6 +297,11 @@ export class Game {
     return false;
   }
 
+  /** the fever clock is ticking right now (a ball hit a block within FEVER_IDLE s) */
+  get feverRunning(): boolean {
+    return this.fever && this.phase === Phase.Flying && this.sinceContact < FEVER_IDLE;
+  }
+
   /** current score multiplier (fever ×2, ×3 from combo 9) — held for the whole fever, combo or not */
   get scoreMult(): number {
     return this.fever ? (this.combo >= FEVER_HI_COMBO ? FEVER_MULT_HI : FEVER_MULT) : 1;
@@ -321,6 +337,7 @@ export class Game {
     this.combo = 0;
     this.comboTimer = 0;
     // v1.4.0: the fever clock is independent of the combo — a new volley never ends it
+    this.sinceContact = FEVER_IDLE; // paused until the volley's first hit
     this.turnTime = 0;
     this.fastForward = false;
     this.turn++;
@@ -334,14 +351,12 @@ export class Game {
     if (this.phase !== Phase.Over) this.elapsed += dt;
     for (const b of this.grid) if (b.flash > 0) b.flash -= dt;
     if (this.descendT > 0) this.descendT = Math.max(0, this.descendT - dt / DESCEND_TIME);
-    // fever clock: sim time, once per step (fast-forward doesn't speed it up), aiming included.
+    // fever clock (v1.5.0): sim time, once per step (fast-forward doesn't speed it up), and only
+    // while balls are actually hitting blocks — aiming and balls zig-zagging home don't spend it.
     // The 6 s base is guaranteed whatever the combo does; only extensions need the combo.
-    if (this.fever && this.phase !== Phase.Over) {
-      this.feverAge += dt;
-      this.feverLeft -= dt;
-      if (this.feverLeft <= 1e-9 || this.feverAge >= FEVER_MAX - 1e-9) this.endFever(1);
-    }
+    if (this.feverRunning) this.advanceFever(dt);
     if (this.phase !== Phase.Flying) return;
+    this.sinceContact += dt;
 
     this.turnTime += dt;
     if (!this.fastForward && this.turnTime > FAST_FORWARD_AFTER) {
@@ -533,7 +548,12 @@ export class Game {
     let dmg = 1;
     if (this.opts.damageTiers > 0) {
       ball.dmgAcc += damageBonus(this.opts.damageTiers, this.level);
-      if (ball.dmgAcc >= 1) { const extra = Math.floor(ball.dmgAcc); dmg += extra; ball.dmgAcc -= extra; }
+      if (ball.dmgAcc >= 1) {
+        const extra = Math.floor(ball.dmgAcc);
+        dmg += extra;
+        ball.dmgAcc -= extra;
+        this.emit(Ev.Overcharge, ball.x, ball.y, extra);
+      }
     }
     const before = this.destroyed;
     this.damage(row, col, dmg, ball.x, ball.y);
@@ -555,12 +575,17 @@ export class Game {
   private damage(row: number, col: number, amount: number, hx: number, hy: number): void {
     const blk = this.cell(row, col);
     if (!blk.alive || blk.type === BlockType.Mirror) return; // mirrors only fall to a blast
+    this.sinceContact = 0;
     if (blk.type === BlockType.Core) { this.damageCore(amount, hx, hy); return; }
     blk.flash = 0.09;
     if (this.isProtected(row, col)) {
       // SHIELD aura: damage is stored (hp can reach 0) but the block cannot break yet
+      const was = blk.hp;
       blk.hp = Math.max(0, blk.hp - amount);
       this.emit(Ev.Shielded, hx, hy, blk.hp, blk.type);
+      // v1.5.0: already at 0 → the hit passes through to the shield, so a shield walled in by its
+      // own protected blocks can always be broken (no unwinnable fortress)
+      if (was === 0) this.relayToShield(row, col);
       return;
     }
     blk.hp -= amount;
@@ -571,10 +596,38 @@ export class Game {
     this.destroy(row, col);
   }
 
+  /** first live SHIELD next to (row, col) takes 1 damage on its behalf (deterministic scan order) */
+  private relayToShield(row: number, col: number): void {
+    for (let dr = -1; dr <= 1; dr++) {
+      const r = row + dr;
+      if (r < 0 || r >= GRID_ROWS) continue;
+      for (let dc = -1; dc <= 1; dc++) {
+        const c = col + dc;
+        if ((dr === 0 && dc === 0) || c < 0 || c >= COLS) continue;
+        const s = this.cell(r, c);
+        if (!s.alive || s.type !== BlockType.Shield) continue;
+        const sx = c * CELL + CELL / 2, sy = BOARD_Y + r * CELL + CELL / 2;
+        this.emit(Ev.ShieldRelay, sx, sy, row * COLS + col, BlockType.Shield);
+        this.damage(r, c, 1, sx, sy);
+        return;
+      }
+    }
+  }
+
   /** BOSS CORE: shared hp across its 4 cells; a shield next to any cell protects all of it */
   private damageCore(amount: number, hx: number, hy: number): void {
     if (!this.bossActive) return;
     const prot = this.coreProtected();
+    if (prot && this.bossHp <= 0) {
+      // already at 0: relay the hit to a shield guarding the core
+      this.syncCore(0.09);
+      this.emit(Ev.Shielded, hx, hy, 0, BlockType.Core);
+      for (let i = 0; i < 4; i++) {
+        const r = this.bossRow + (i >> 1), c = BOSS_COL + (i & 1);
+        if (this.isProtected(r, c)) { this.relayToShield(r, c); return; }
+      }
+      return;
+    }
     this.bossHp = Math.max(prot ? 0 : -1, this.bossHp - amount);
     this.syncCore(0.09);
     if (prot) { this.emit(Ev.Shielded, hx, hy, Math.max(0, this.bossHp), BlockType.Core); return; }
@@ -642,6 +695,13 @@ export class Game {
     } else if (this.combo === FEVER_COMBO) this.startFever(); // once per combo chain
   }
 
+  /** spend `dt` of fever clock (only called while feverRunning; tests drive it directly) */
+  private advanceFever(dt: number): void {
+    this.feverAge += dt;
+    this.feverLeft -= dt;
+    if (this.feverLeft <= 1e-9 || this.feverAge >= FEVER_MAX - 1e-9) this.endFever(1);
+  }
+
   private startFever(): void {
     this.fever = true;
     this.feverAge = 0;
@@ -659,6 +719,7 @@ export class Game {
 
   private destroy(row: number, col: number): void {
     const blk = this.cell(row, col);
+    this.sinceContact = 0;
     blk.alive = false;
     blk.hp = 0;
     if (blk.fuse >= 0) {
@@ -679,7 +740,7 @@ export class Game {
     const cy = BOARD_Y + row * CELL + CELL / 2;
 
     this.bumpCombo();
-    const base = blk.maxHp * POINTS_PER_HP * this.combo;
+    const base = blk.maxHp * POINTS_PER_HP * comboMult(this.combo);
     const pts = base * this.scoreMult;
     if (pts > base) this.feverPoints += pts - base;
     this.score += pts;

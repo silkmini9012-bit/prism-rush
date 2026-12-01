@@ -6,7 +6,7 @@ import {
   PHYS_DT, POINTS_PER_HP, SAFE_ROWS,
 } from '../src/core/constants';
 import { BlockType, Ev, Phase } from '../src/core/types';
-import { bossHp, bossRound, generateBossRow, generateRow, levelParams, WELCOME_ROWS, WELCOME_SEED } from '../src/core/generator';
+import { bossHp, bossRound, generateBossRow, generateRow, hpCap, levelParams, WELCOME_ROWS, WELCOME_SEED } from '../src/core/generator';
 import { buySkin, isSkinUnlocked, SKIN_RULES, SkinStats, skinProgress } from '../src/core/meta';
 import { defaultSave, migrate, SAVE_VERSION, takeTip } from '../src/core/save';
 import { mergeProgress } from '../src/core/sync';
@@ -19,7 +19,7 @@ function check(name: string, cond: boolean, info = ''): void {
   passed++;
 }
 
-type Internals = { destroy(r: number, c: number): void; tick(dt: number): void; damage(r: number, c: number, a: number, x: number, y: number): void; endTurn(): void };
+type Internals = { destroy(r: number, c: number): void; tick(dt: number): void; damage(r: number, c: number, a: number, x: number, y: number): void; endTurn(): void; advanceFever(dt: number): void };
 const I = (g: Game): Internals => g as unknown as Internals;
 
 function fresh(level = 1): Game {
@@ -50,6 +50,10 @@ function aimFor(g: Game, s: number): void {
   g.phase = Phase.Aim;
   for (let t = 0; t < s - 1e-9; t += PHYS_DT) g.step();
 }
+/** `s` seconds of balls hitting blocks (the only time the v1.5.0 fever clock runs) */
+function hitFor(g: Game, s: number): void {
+  for (let t = 0; t < s - 1e-9 && g.fever; t += PHYS_DT) I(g).advanceFever(PHYS_DT);
+}
 function trigger(g: Game): void {
   for (let i = 0; i < 20; i++) put(g, Math.floor(i / COLS), i % COLS, BlockType.Normal);
   g.phase = Phase.Flying;
@@ -66,25 +70,38 @@ function trigger(g: Game): void {
   check('fever: ×2 holds with combo 0', g.scoreMult === 2);
   I(g).endTurn();
   check('fever: turn end (combo reset) keeps the clock', g.fever && g.phase === Phase.Aim);
-  aimFor(g, 5.5);
-  check('fever: still on after 5.5 s with no combo', g.fever);
+  aimFor(g, 30);
+  check('fever (v1.5.0): aiming never spends the clock', g.fever && Math.abs(g.feverLeft - FEVER_BASE) < 1e-9);
+  hitFor(g, 5.5);
+  check('fever: still on after 5.5 s of hitting with no combo', g.fever);
   g.eventCount = 0;
-  aimFor(g, 0.6);
+  hitFor(g, 0.6);
   check('fever: the guaranteed 6 s run out → ends (v=1)', !g.fever && count(g, Ev.FeverEnd) === 1 && lastV(g, Ev.FeverEnd) === 1 && g.feverAge >= FEVER_BASE - 2 * PHYS_DT && g.feverAge <= FEVER_BASE + 2 * PHYS_DT,
     g.feverAge.toFixed(3));
   check('fever: multiplier back to ×1 after it ends', g.scoreMult === 1);
 }
 {
-  // exact guarantee: 6 s ± one tick, even when a volley starts mid-fever (fire resets the combo)
+  // v1.5.0: in flight the clock runs only within FEVER_IDLE (0.5 s) of a block hit
   const g = fresh(); trigger(g);
   g.phase = Phase.Aim;
-  put(g, 5, 3, BlockType.Normal, 99);
-  aimFor(g, 2);
+  for (const b of g.grid) b.alive = false;
+  put(g, 0, 0, BlockType.Normal, 99); // far corner: a straight-up shot never touches it
   g.fire(0, -1);
   check('fever: a new volley (combo reset) does not end it', g.fever && g.combo === 0);
-  let t = 2;
-  while (g.fever && t < 20) { g.step(); t += PHYS_DT; g.eventCount = 0; }
-  check('fever: lasts exactly the 6 s base across turns', Math.abs(t - FEVER_BASE) < 3 * PHYS_DT, t.toFixed(3));
+  const left0 = g.feverLeft;
+  let guard = 0;
+  while (g.phase === Phase.Flying && guard++ < 120 * 30) { g.step(); g.eventCount = 0; }
+  check('fever (v1.5.0): a volley that hits nothing (balls just bounce home) spends none of it', g.fever && Math.abs(g.feverLeft - left0) < 1e-9, `${left0} → ${g.feverLeft}`);
+  const h = fresh(); trigger(h);
+  h.phase = Phase.Aim;
+  for (const b of h.grid) b.alive = false;
+  put(h, 4, 3, BlockType.Normal, 99); // straight above the launcher: one hit going up
+  h.fire(0, -1);
+  let hits = 0; guard = 0;
+  const l0 = h.feverLeft;
+  while (h.phase === Phase.Flying && guard++ < 120 * 30) { h.step(); hits += count(h, Ev.Hit); h.eventCount = 0; }
+  const spent = l0 - h.feverLeft;
+  check('fever (v1.5.0): a hit spends at most FEVER_IDLE (0.5 s) + the time to the next hit, not the ride home', hits >= 1 && spent > 0.3 && spent <= 0.5 * hits + 2 * PHYS_DT, `hits=${hits} spent=${spent.toFixed(3)}`);
 }
 {
   // extension: +0.5 s per block while the combo runs; never past 12 s
@@ -99,15 +116,14 @@ function trigger(g: Game): void {
   put(g, 6, 0, BlockType.Normal);
   I(g).destroy(6, 0);
   check('fever: a fresh combo (1) does not extend', g.combo === 1 && Math.abs(g.feverLeft - before) < 1e-9);
-  aimFor(g, FEVER_MAX);
+  hitFor(g, FEVER_MAX);
   check('fever: max 12 s from its start', !g.fever && g.feverAge <= FEVER_MAX + 1e-6);
 }
 {
   // once per combo chain: after it ends, a still-running combo ≥ 5 doesn't instantly re-trigger
   const g = fresh(); trigger(g);
   g.feverLeft = PHYS_DT / 2;
-  g.phase = Phase.Aim;
-  g.step();
+  I(g).advanceFever(PHYS_DT);
   check('fever: ended by the clock', !g.fever);
   put(g, 6, 0, BlockType.Normal);
   g.comboTimer = 1;
@@ -129,16 +145,21 @@ function trigger(g: Game): void {
 // ───────────── A5: hp curve ─────────────
 {
   const row = new Int8Array(COLS), hp = new Uint8Array(COLS);
-  let max = 0, sum = 0, n = 0;
+  let max10 = 0, over = 0, sum = 0, n = 0;
   for (let lv = 1; lv <= 40; lv++) {
     for (let r = 3; r < 300; r++) {
       generateRow(`hp${lv}`, r, lv, row, hp);
-      for (let c = 0; c < COLS; c++) if (row[c] === BlockType.Normal || row[c] === BlockType.Tough) { max = Math.max(max, hp[c]!); if (lv === 8) { sum += hp[c]!; n++; } }
+      for (let c = 0; c < COLS; c++) if (row[c] === BlockType.Normal || row[c] === BlockType.Tough) {
+        if (lv <= 10) max10 = Math.max(max10, hp[c]!);
+        if (hp[c]! > hpCap(lv)) over++;
+        if (lv === 8) { sum += hp[c]!; n++; }
+      }
     }
   }
-  check('hp: no NORMAL/TOUGH block above 12 at any level', max === HP_MAX, String(max));
-  check('hp: LV8 average well below the old curve (mean < 9, was ≈ 14)', sum / n < 9, (sum / n).toFixed(2));
-  check('hp: slope 1.6 from LV3, LV1–2 still hp1', levelParams(2).hpTiers === 1 && Math.abs(levelParams(8).hpTiers - (1 + 6 * 1.6)) < 1e-9);
+  check('hp: no NORMAL/TOUGH block above 12 up to LV10', max10 === HP_MAX, String(max10));
+  check('hp (v1.5.0): from LV11 the cap rises +6 per level, never exceeded', over === 0 && hpCap(10) === 12 && hpCap(11) === 18 && hpCap(14) === 36);
+  check('hp: LV8 average well below the v1.3 curve (mean < 10, was ≈ 14)', sum / n < 10, (sum / n).toFixed(2));
+  check('hp: slope 2.4 from LV3, LV1–2 still hp1', levelParams(2).hpTiers === 1 && Math.abs(levelParams(8).hpTiers - (1 + 6 * 2.4)) < 1e-9);
   let ok = true;
   for (let k = 0; k < WELCOME_ROWS.length; k++) { generateRow(WELCOME_SEED, k, 1, row, hp); ok &&= [...row].join() === WELCOME_ROWS[k]!.join() && [...hp].every((h) => h === 1 || h === 0); }
   check('hp: welcome board unchanged (hp1)', ok);

@@ -182,6 +182,8 @@ export class Screens {
   private overStats: HTMLElement;
   private overBest: HTMLElement;
   private overShards: HTMLElement;
+  private overBreak!: HTMLElement;
+  private labRank!: HTMLElement;
   private overNote: HTMLElement;
   private overSubmit: HTMLElement;
   private settings: HTMLElement;
@@ -290,6 +292,8 @@ export class Screens {
     this.overBadge = el('div', 'badge hidden', t('newBest'));
     this.overScore = el('div', 'big-score', '0');
     this.overShards = el('div', 'over-shards');
+    this.overBreak = el('div', 'over-break');
+    this.overBreak.dataset.testid = 'shard-breakdown';
     this.overBest = el('div', 'over-best');
     this.overStats = el('div', 'over-stats');
     this.overNote = el('div', 'over-note');
@@ -299,7 +303,7 @@ export class Screens {
     const shareBtn = button('', t('share'), () => cb.onShare());
     shareBtn.dataset.testid = 'share';
     row.append(shareBtn, button('ghost', t('home'), () => cb.onHome()));
-    oc.append(this.overTitle, this.overBadge, this.overScore, this.overShards, this.overBest, this.overStats, this.overNote, this.overSubmit,
+    oc.append(this.overTitle, this.overBadge, this.overScore, this.overShards, this.overBreak, this.overBest, this.overStats, this.overNote, this.overSubmit,
       (this.retryBtn = button('primary retry-btn', t('retry'), () => cb.onRestart())), row);
     this.retryBtn.dataset.testid = 'retry';
     // first game over: after 0.6 s a tap anywhere on the backdrop also restarts
@@ -319,8 +323,10 @@ export class Screens {
     this.lab = el('div', 'screen modal lab hidden');
     const lc = el('div', 'card wide');
     this.labShards = el('div', 'lab-shards');
+    this.labRank = el('div', 'lab-rank');
+    this.labRank.dataset.testid = 'lab-rank';
     this.labBody = el('div', 'lab-grid');
-    lc.append(el('h2', '', t('labTitle')), this.labShards, this.labBody, button('primary', t('close'), () => { cb.onClick(); this.closeLab(); }));
+    lc.append(el('h2', '', t('labTitle')), this.labShards, this.labRank, this.labBody, button('primary', t('close'), () => { cb.onClick(); this.closeLab(); }));
     this.lab.append(lc);
 
     // daily chest
@@ -536,7 +542,15 @@ export class Screens {
     this.pauseBtn.classList.toggle('hidden', on);
   }
 
-  showOver(o: { score: number; best: number; isBest: boolean; stats: string; shards: number; title: string; note: string }, onCountTick: () => void): void {
+  showOver(o: { score: number; best: number; isBest: boolean; stats: string; shards: number; title: string; note: string; breakdown?: [string, number][] }, onCountTick: () => void): void {
+    // v1.5.0: where this run's shards came from (rows fade in one by one)
+    this.overBreak.textContent = '';
+    (o.breakdown ?? []).forEach(([label, n], i) => {
+      const r = el('div', 'sb-row');
+      r.style.animationDelay = `${0.35 + i * 0.12}s`;
+      r.append(el('span', '', label), el('span', 'sb-n', `+${fmt(n)} ◆`));
+      this.overBreak.append(r);
+    });
     this.pauseBtn.classList.add('hidden');
     this.showSides(false);
     show(this.over);
@@ -637,6 +651,11 @@ export class Screens {
     const v = this.labView();
     this.labShards.textContent = `◆ ${t('owned', { n: fmt(v.shards) })}`;
     this.labShards.dataset.testid = 'lab-shards';
+    // v1.5.0 Lab rank: total upgrade levels bought / all levels, with a bar
+    const rank = UPGRADES.reduce((n, u) => n + v.levels[u.id], 0), rankMax = UPGRADES.reduce((n, u) => n + u.costs.length, 0);
+    this.labRank.textContent = '';
+    const rb = el('div', 'bar'); const rf = el('div', 'fill'); rf.style.width = `${Math.round((rank / rankMax) * 100)}%`; rb.append(rf);
+    this.labRank.append(el('span', '', t('labRank', { n: rank, max: rankMax })), rb);
     this.labBody.textContent = '';
     for (const u of UPGRADES) {
       const lv = v.levels[u.id];
@@ -644,13 +663,20 @@ export class Screens {
       const cost = lv < max ? u.costs[lv]! : null;
       const card = el('div', `up-card ${cost === null ? 'maxed' : ''} ${this.bought === u.id ? 'bought' : ''}`);
       const pips = el('div', 'pips');
-      for (let i = 0; i < max; i++) pips.append(el('span', i < lv ? 'on' : ''));
+      const justBought = this.bought === u.id;
+      for (let i = 0; i < max; i++) pips.append(el('span', i < lv ? (justBought && i === lv - 1 ? 'on new' : 'on') : ''));
       const fx = el('div', 'up-fx', upgradeFx(u.id, lv));
       const next = cost === null ? null : el('div', 'up-next', `→ ${upgradeFx(u.id, lv + 1)}`);
       const btn = button(cost !== null && v.shards >= cost ? 'primary up-buy' : 'up-buy',
         cost === null ? t('maxed') : `◆ ${fmt(cost)}`, (e) => this.cb.onBuy(u.id, e));
       btn.disabled = cost === null || v.shards < cost;
       btn.dataset.testid = `buy-${u.id}`;
+      if (justBought) {
+        // purchase payoff: ribbon + "Lv a → b" on the card that just levelled
+        const rib = el('div', 'up-ribbon', `${t('labLevelUp')} Lv${lv - 1} → Lv${lv}`);
+        rib.dataset.testid = 'up-ribbon';
+        card.append(rib);
+      }
       card.append(el('div', 'up-name', t(`u_${u.id}` as StrKey)), pips, fx);
       if (next) card.append(next);
       card.append(btn);

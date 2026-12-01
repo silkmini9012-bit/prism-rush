@@ -45,10 +45,15 @@
 - Fever visuals: sprites only, no new particles; quality < 2 → viewport vignette (DOM `.fever-fx`) + HUD chip only.
 
 ## Stage 5B additions
-- Fever clock is independent of the combo: 6 s guaranteed (runs in `Game.step`, aiming included, once per step — fast-forward never speeds it up); +0.5 s per block only while the combo continues (combo ≥ 2), ≤ 12 s from the start; ×2 for the whole fever (×3 at combo 9); one fever per combo chain (`combo === FEVER_COMBO`).
-- Block hp: `HP_TIER_SLOPE` 1.6 and `HP_MAX` 12 (NORMAL/TOUGH). Changing either → `npm run sim -- 200` (median 180–300 s), `npm run career` (Lab maxed 50–65), `npm run bounds` (0 violations).
+- Fever clock is independent of the combo: 6 s guaranteed, spent in `Game.step` once per step (fast-forward never speeds it up) **only while balls hit blocks** (`feverRunning`: Flying and a hit within `FEVER_IDLE` 0.5 s — aiming and balls riding home never spend it, v1.5.0); +0.5 s per block only while the combo continues (combo ≥ 2), ≤ 12 s from the start; ×2 for the whole fever (×3 at combo 9); one fever per combo chain (`combo === FEVER_COMBO`).
+- Block hp: `HP_TIER_SLOPE` 2.4, cap `hpCap(level)` = `HP_MAX` 12 through LV10 then +`HP_CAP_STEP` 6 per level (NORMAL/TOUGH). Changing either → `npm run sim -- 200` (median 180–300 s), `npm run career` (Lab maxed 50–65), `npm run bounds` (0 violations).
 - BOSS CORE (`BlockType.Core`, 2×2 at cols `BOSS_COL`..+1) is queued when the level crosses a multiple of `BOSS_EVERY`; its row is `generateBossRow(seed, rowNumber, level)` — deterministic, never below LV10. Shared hp lives in `Game.bossHp`; damage goes through `damageCore()` only. Core shards (`game.bossShards`) are booked by `Progress.finishRun`.
 - Gimmick tips sit in the HUD top strip (world y 0–64, `.toast.tip`, ≤ 2 lines, `.tip-sm` one font step down if needed), never over the board. The aim hint is drawn at `HINT_Y` (launcher strip) and retires after 3 turns (tip id `aim`).
 - Ball skins: unlock rules pure in `meta.ts` (`SKIN_RULES`, `buySkin`), looks in `src/render/skins.ts`. Skin decorations (sparkles / rings / afterimages) shrink with `renderer.quality`; sparkles go through the particle pool. The selected skin (`settings.ballSkin`) is device-only — never add it to cloud payloads.
 - Save schema is **v5** (`prismrush.v5`): `settings.ballSkin`, `skins`, `records.splits`. v1–v4 must keep loading.
 - Customize screen (`.modal.cosmetics`) and the GOLD confirm are back-registered modals; the preview canvas is drawn by `Renderer.drawSkinPreview` only while it is open.
+
+## v1.5.0 additions
+- Combo counts to `COMBO_MAX` 99; points use `comboMult(combo)` (×combo to 9, then +1 per 2 combos, ≤ ×20). `verify.ts` and `submit_run` accept max_combo ≤ 99 (parity test in `schema_test.sql`). Pitch ladder / hitstop stay capped at 9.
+- SHIELD relay: a hit on a protected block (or shielded core) already at 0 hp passes 1 damage to the first live neighbouring shield (`relayToShield`, deterministic scan order). Never remove it — it is what makes every board breakable.
+- Shards: `SHARD_SCORE_K` 0.06; the game-over breakdown comes from `shardBreakdown()` (parts always sum to `shardsForRun`). Lab effects show in play via `Ev.Overcharge`, `renderer.ballPower` and the run-start loadout line.

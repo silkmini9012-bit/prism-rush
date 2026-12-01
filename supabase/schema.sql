@@ -133,7 +133,7 @@ declare
 begin
   if uid is null then raise exception 'not authenticated'; end if;
   if p_mode not in ('daily', 'casual') or p_seed < 0 or p_score < 0 or p_level < 1 or p_level > 200
-     or p_max_combo < 0 or p_max_combo > 9 or p_duration_ms < 0 then
+     or p_max_combo < 0 or p_max_combo > 99 or p_duration_ms < 0 then
     reason := 'bad-shape';
   elsif p_duration_ms < 20000 then
     reason := 'too-short';

@@ -105,6 +105,10 @@ export const enum Ev {
   BossHit = 27,
   /** the core broke (v = bonus points; x/y = core centre) */
   BossDown = 28,
+  /** v1.5.0: a protected block already at 0 hp passed the hit to its SHIELD (x/y = shield centre, v = source cell index) */
+  ShieldRelay = 29,
+  /** v1.5.0: Lab OVERCHARGE paid out bonus damage on this hit (v = extra damage) */
+  Overcharge = 30,
 }
 
 /** Reused event record. `type` decides which fields matter. */

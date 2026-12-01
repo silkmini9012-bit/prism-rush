@@ -33,7 +33,12 @@ export const MIN_BOUNCE_DEG = 6; // keeps balls from skimming horizontally forev
 export const MIN_AIM_DEG = 8; // aim cannot go flatter than this above horizontal
 
 export const COMBO_WINDOW = 0.45;
-export const COMBO_MAX = 9;
+/** v1.5.0: the combo keeps counting past 9 (display / records up to 99) … */
+export const COMBO_MAX = 99;
+/** … the score multiplier is the combo up to ×9, then +1 every 2 combos, capped here (combo 31+) */
+export const COMBO_MULT_MAX = 20;
+/** v1.5.0: the fever clock only runs while balls are hitting blocks (a hit in the last FEVER_IDLE s) */
+export const FEVER_IDLE = 0.5;
 export const POINTS_PER_HP = 10;
 export const ROW_CLEAR_BONUS = 50; // × level
 export const BALL_LEFT_BONUS = 10; // × balls still in flight at the moment of a row clear
@@ -86,6 +91,10 @@ export const SHIELD_LEVEL = 7;
 // ───── stage 5B: block hp curve ─────
 /** hard cap on any NORMAL/TOUGH block's hp (arcade feel: nothing needs more than 12 hits) */
 export const HP_MAX = 12;
+/** v1.5.0: from this level the cap grows by HP_CAP_STEP per level (late runs stay a fight: with the
+ *  shield relay there are no unwinnable fortresses any more, so difficulty has to come from hp) */
+export const HP_CAP_FROM = 10;
+export const HP_CAP_STEP = 6;
 
 // ───── stage 5B: BOSS CORE ─────
 /** a boss row spawns every time the level crosses a multiple of this (10, 20, 30 …) */

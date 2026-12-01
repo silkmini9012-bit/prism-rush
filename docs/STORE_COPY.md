@@ -14,7 +14,7 @@ PRISM RUSH는 아래로 내려오는 네온 유리 프리즘 벽을 공으로 �
 
 ◆ 손맛에 집중했습니다
 • 120Hz 물리와 부드러운 렌더링
-• 연쇄 파괴 콤보 최대 ×9, 히트스톱, 화면 흔들림, 슬로모션
+• 연쇄 파괴 콤보 최대 99(배율 ×20), 히트스톱, 화면 흔들림, 슬로모션
 • 공 하나로 블록 세 개를 연달아 부수면 PERFECT
 • 재질마다 다른 타격음, 레벨에 따라 겹겹이 쌓이는 신스 BGM
 
@@ -59,7 +59,7 @@ PRISM RUSH is an arcade brick-breaker where a wall of neon glass prisms creeps t
 
 ◆ Built for feel
 • 120 Hz physics with smooth interpolation
-• Chain combos up to ×9, hit-stop, screen shake and slow-motion moments
+• Chain combos up to 99 (×20 points), hit-stop, screen shake and slow-motion moments
 • PERFECT shots: break three blocks with one ball before it touches a wall
 • Material-specific hit sounds and a synth soundtrack that layers up as you level
 
@@ -125,6 +125,10 @@ Games → **Arcade** (secondary tag: Casual)
 | Ads | **No** | |
 
 Expected rating: **PEGI 3 / ESRB Everyone / GRAC 전체이용가**, with an "Users Interact" notice where applicable.
+
+## What's new — 1.5.0 (release notes, ≤ 500 chars)
+- **KO:** 콤보가 9를 넘어 최대 99까지 오르고 배율도 ×20까지 커집니다. 방패가 보호 블록에 갇혀도 0이 된 블록을 때리면 방패가 대신 맞아 항상 깰 수 있습니다. 피버 시간은 공이 블록을 맞히는 동안에만 흐릅니다. 레벨업·랩 업그레이드 연출, 판 시작 로드아웃, 실시간 파편 카운터, 게임오버 파편 내역이 추가되었습니다.
+- **EN:** Combos now climb past 9 (up to 99, ×20 points). Walled-in shields can always be broken, because hits on 0-hp guarded blocks pass to the shield. Fever time only runs while balls are hitting blocks. New level-up and Lab upgrade fanfares, a run-start loadout, a live shard counter and a game-over shard breakdown.
 
 ## What's new — 1.4.0 (release notes, ≤ 500 chars)
 - **KO:** 프리즘 오버드라이브가 콤보와 상관없이 6초 보장(최대 12초)으로 바뀌고 화면 전체 연출이 강화되었습니다. 10레벨마다 보스 코어가 등장합니다. 볼 스킨 6종과 꾸미기 화면이 추가되었습니다. 고레벨 블록 체력을 최대 12로 낮추고, 방패 보호 표시·거울 반사음·마우스 조준 각도 표시를 다듬었습니다.

@@ -46,6 +46,9 @@ interface Popup {
 
 export const POPUP_COMBO = 1;
 export const POPUP_BANNER = 2;
+/** v1.5.0: OVERCHARGE "⚡+n" (one at a time) */
+export const POPUP_OVER = 3;
+export const POPUP_SUB = 4;
 /** v1.4.0 (5C): HUD hint line lives in the launcher strip (danger line 1090 … floor 1212), never on the board */
 export const HINT_Y = 1140;
 /** boss bar keeps showing "0 / max" this long after the core breaks (s) */
@@ -64,6 +67,8 @@ export interface HudInfo {
   feverChip: [string, string];
   /** boss bar label ("CORE") */
   coreLabel: string;
+  /** v1.5.0 live shards this run ("◆ 37"), rebuilt by main.ts only when the value changes */
+  runShards: string;
 }
 
 export interface AimState {
@@ -152,6 +157,13 @@ export class Renderer {
   private bestVal = -1;
   private lvStr = '';
   private bossDowned = 0;
+  /** v1.5.0 LEVEL UP sweep (1 → 0) */
+  private lvSweepT = 0;
+  /** v1.5.0 HUD shard counter pulse (1 → 0) when the run's shards go up */
+  shardPulse = 0;
+  /** v1.5.0 Lab OVERCHARGE tiers live this run (0–4): bigger, hotter ball glow */
+  ballPower = 0;
+  private overT = 0;
   private bossLingerUntil = -1;
   private bossMaxSeen = 1;
   private bossStr = '';
@@ -303,6 +315,39 @@ export class Renderer {
     this.edgeSweep();
   }
 
+  /**
+   * v1.5.0 LEVEL UP: a spectral band sweeps the board top → bottom, edge sweep, flash, zoom punch
+   * and a confetti burst at the banner (particleScale()).
+   */
+  levelUpFx(): void {
+    this.lvSweepT = 1;
+    this.flash(0.55);
+    this.punch();
+    this.addTrauma(0.25);
+    this.edgeSweep();
+    this.burst(WORLD_W / 2, 420, BlockType.Prism, 1.6);
+    this.burst(WORLD_W / 2, 420, BlockType.Split, 1.2);
+    this.ring(WORLD_W / 2, 420, 380, LIVE.accent, 0.6);
+  }
+
+  /** v1.5.0 shield relay: gold sparks fly from the 0-hp block into its shield + ring there */
+  shieldRelayFx(fx: number, fy: number, sx: number, sy: number): void {
+    const n = this.quality === 0 ? 1 : 3;
+    for (let i = 0; i < n; i++) {
+      const k = 0.16 + i * 0.03;
+      this.particles.spawn(PK.Spark, fx, fy, (sx - fx) / k, (sy - fy) / k, k, 34, SHIELD_GOLD, BlockType.Shield);
+    }
+    this.particles.spawn(PK.Ring, sx, sy, 0, 0, 0.3, 80, SHIELD_GOLD);
+  }
+
+  /** v1.5.0 OVERCHARGE bonus hit: orange spark + a small "⚡+n" (rate-limited, one popup at a time) */
+  overchargeFx(x: number, y: number, n: number): void {
+    this.particles.spawn(PK.Spark, x, y, 0, -60, 0.25, 46, '#ffb347', BlockType.Bomb);
+    if (this.time - this.overT < 0.15) return;
+    this.overT = this.time;
+    this.popup(x, y - 34, OVER_TXT[Math.min(4, Math.max(1, n))]!, '#ffb347', 26, 0.45, false, POPUP_OVER);
+  }
+
   /** PERFECT: a light sweep runs around the board edge */
   edgeSweep(): void {
     this.sweepT = 1;
@@ -416,6 +461,8 @@ export class Renderer {
   update(dt: number): void {
     this.time += dt;
     if (this.sweepT > 0) this.sweepT = Math.max(0, this.sweepT - dt / 0.55);
+    if (this.lvSweepT > 0) this.lvSweepT = Math.max(0, this.lvSweepT - dt / 0.7);
+    if (this.shardPulse > 0) this.shardPulse = Math.max(0, this.shardPulse - dt / 0.6);
     this.trauma = Math.max(0, this.trauma - TRAUMA_DECAY * dt);
     const s = this.trauma * this.trauma * SHAKE_MAX;
     const t = this.time;
@@ -469,6 +516,7 @@ export class Renderer {
     }
     this.drawParticles();
     if (this.sweepT > 0 && mode !== 'title') this.drawSweep();
+    if (this.lvSweepT > 0 && mode !== 'title') this.drawLevelSweep();
     if (fever && this.quality === 2) this.drawFeverBorder();
     if (this.ring2.active && mode === 'play') this.drawTutorialRing();
     this.drawPopups();
@@ -913,7 +961,13 @@ export class Renderer {
       if (!b.active) continue;
       const x = b.px + (b.x - b.px) * alpha, y = b.py + (b.y - b.py) * alpha;
       const glow = b.temp ? this.glowType[BlockType.Tough]! : this.skinGlow ?? this.glowType[BlockType.Normal]!;
-      g.drawImage(glow, x - 34, y - 34, 68, 68);
+      const gs = 68 * (1 + 0.14 * this.ballPower); // OVERCHARGE: hotter, bigger glow per tier
+      g.drawImage(glow, x - gs / 2, y - gs / 2, gs, gs);
+      if (this.ballPower > 0 && !b.temp) {
+        g.globalAlpha = 0.18 * this.ballPower;
+        g.drawImage(this.glowType[BlockType.Bomb]!, x - 30, y - 30, 60, 60);
+        g.globalAlpha = 0.9;
+      }
     }
     g.globalAlpha = 1;
     if (sk.head === 'star' || sk.head === 'shard') {
@@ -1116,6 +1170,22 @@ export class Renderer {
     g.globalCompositeOperation = 'source-over';
   }
 
+  /** LEVEL UP sweep: a stacked spectral band travelling down the board (sprites only) */
+  private drawLevelSweep(): void {
+    const g = this.ctx;
+    const k = 1 - this.lvSweepT;
+    const y = TOP_Y + (FLOOR_Y - TOP_Y) * k;
+    const a = Math.sin(Math.PI * Math.min(1, k * 1.15));
+    g.globalCompositeOperation = 'lighter';
+    const bands = this.quality === 0 ? 2 : SPECTRUM.length;
+    for (let i = 0; i < bands; i++) {
+      g.globalAlpha = 0.5 * a;
+      g.drawImage(this.glowSpec[i]!, -80, y - 70 + i * 16 - bands * 6, WORLD_W + 160, 70);
+    }
+    g.globalAlpha = 1;
+    g.globalCompositeOperation = 'source-over';
+  }
+
   /** PERFECT edge sweep: two light heads race around the board perimeter */
   private drawSweep(): void {
     const g = this.ctx;
@@ -1296,6 +1366,15 @@ export class Renderer {
       g.fillRect(26 + i * 20, 88, 15, 5);
     }
     this.drawFeverGauge(game, hud);
+    // v1.5.0 live run shards (left HUD, under the fever gauge), pulses when it rises
+    if (hud.runShards) {
+      const sp = this.shardPulse;
+      g.textAlign = 'left';
+      g.textBaseline = 'middle';
+      g.font = this.font(Math.round(20 * (1 + sp * 0.35)));
+      g.fillStyle = sp > 0 ? '#ffffff' : LIVE.accent;
+      g.fillText(hud.runShards, 26, 132);
+    }
     // P2-10: pressure made visible right on the danger line
     const pr = Math.max(0, Math.min(3, game.pressure));
     const hot = pr <= 1;
@@ -1350,7 +1429,9 @@ export class Renderer {
     const g = this.ctx;
     const w = 340, h = 27, x = WORLD_W / 2 - w / 2, y = 104;
     const left = game.feverLeft;
-    const blink = left < 1 ? (Math.sin(this.time * 22) > 0 ? 1 : 0.3) : 1;
+    // v1.5.0: the clock only runs while balls hit blocks — paused = ⏸ + dimmed gauge, no blink
+    const run = game.feverRunning;
+    const blink = run && left < 1 ? (Math.sin(this.time * 22) > 0 ? 1 : 0.3) : 1;
     const f = Math.max(0, Math.min(1, left / Math.max(0.001, game.feverSpan)));
     g.globalAlpha = blink;
     g.fillStyle = 'rgba(24,8,44,0.82)';
@@ -1364,9 +1445,17 @@ export class Renderer {
     g.fillStyle = 'rgba(255,255,255,0.14)';
     g.fillRect(gx, gy, gw, 3);
     const seg = 7, sw = gw / seg, fill = gw * f;
+    g.globalAlpha = blink * (run ? 1 : 0.45);
     for (let i = 0; i < seg && i * sw < fill; i++) {
-      g.fillStyle = SPECTRUM[(i + ((this.time * 8) | 0)) % SPECTRUM.length]!;
+      g.fillStyle = SPECTRUM[(i + (run ? (this.time * 8) | 0 : 0)) % SPECTRUM.length]!;
       g.fillRect(gx + i * sw, gy, Math.min(sw, fill - i * sw), 3);
+    }
+    g.globalAlpha = blink;
+    if (!run) {
+      // pause glyph at the chip's left end
+      g.fillStyle = '#ffffff';
+      g.fillRect(x + 14, y + 6, 4, 12);
+      g.fillRect(x + 22, y + 6, 4, 12);
     }
     g.textAlign = 'center';
     g.textBaseline = 'middle';
@@ -1477,6 +1566,7 @@ const SHARDS_BY_TYPE = [10, 13, 14, 9, 12, 12, 13];
 const DIGITS = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
 const NUM: string[] = Array.from({ length: 256 }, (_, i) => String(i));
 const BALLS: string[] = Array.from({ length: 64 }, (_, i) => `×${i}`);
+const OVER_TXT: string[] = ['', '⚡+1', '⚡+2', '⚡+3', '⚡+4'];
 const DEGS: string[] = Array.from({ length: 181 }, (_, i) => `${i}°`);
 const DASH_GUARD = [12, 8];
 const NO_DASH: number[] = [];

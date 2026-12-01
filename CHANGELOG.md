@@ -2,6 +2,37 @@
 
 All notable changes to PRISM RUSH. Versions follow `package.json` (Android `versionName`).
 
+## 1.5.0 — 2026-12-01
+
+Playtest feedback on 1.4.0.
+
+### Fixes
+- **Combo no longer stops at 9.** It counts to 99. Points: ×combo up to 9, then +1 per 2 combos (×20 at combo 31+).
+  Milestones every 5 from combo 10 with a bigger popup, the point multiplier, flash, sound and haptic.
+- **Shield fortresses are always breakable.** A shield walled in by its own protected blocks used to be unreachable,
+  so the run was lost. Now a hit on a protected block that is already at 0 passes 1 damage to its shield, shown as a gold beam
+  with a metallic zip. Same for a shielded boss core.
+- **Fever time is no longer wasted.** The clock only runs while balls are hitting blocks (a hit in the last 0.5 s).
+  Aiming and balls zig-zagging home spend nothing, and the chip shows ⏸ while it is paused.
+
+### Feel: levelling up and the Lab
+- **Level up:** a spectral band sweeps the board, plus flash, zoom punch, confetti, a bigger banner and a fanfare whose key rises
+  with the level. A subtitle says what the level brings (tough blocks, mirrors, shields, boss core, tougher blocks, or
+  "OVERCHARGE n online").
+- **Lab purchase:** the purchase plays the level-up fanfare. The card shows a "LEVEL UP! Lv a → b" ribbon, the new pip fills
+  and the effect line glows. The Lab shows its rank ("Lab rank 7 / 18") with a bar.
+- **Upgrades show up in play:** a run-start loadout line ("LAB 4 ● ×2 · ⚡ Lv2 · ⏱ +0.08s …"). OVERCHARGE bonus hits get an
+  orange "⚡+1" and a zap. Balls glow bigger and hotter for each live OVERCHARGE tier.
+- **Shards:** a live "◆ n" counter in the HUD pulses as the run earns. Game over lists where the shards came from
+  (score, rows, level, boss cores, Shard Magnet bonus).
+
+### Balance (with no unwinnable fortresses the old curve made runs endless)
+- Hp: slope 1.6 → 2.4, cap still 12 through LV10, then +6 per level. SPLIT chance tapers from 45 % to 18 %.
+  Shard score coefficient 0.115 → 0.06.
+- `npm run sim -- 200`: median 288 s (p10 193, p90 375), avg level 10.7, LV10 reached 59 %.
+- `npm run career`: first buy run 3, Lab maxed run 50–59 (median 54).
+- `npm run bounds`: 0 / 600 over the unchanged cap (max ratio 0.73).
+
 ## 1.4.0 — 2026-11-30
 
 ### Fever (PRISM OVERDRIVE) — fixed and louder

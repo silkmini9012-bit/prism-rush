@@ -1,11 +1,12 @@
 import './style.css';
-import { Game } from './core/game';
+import { comboMult, Game } from './core/game';
 import { assistAim } from './core/aim';
-import { BOSS_SHARDS, FLOOR_Y, LAUNCH_X, LAUNCH_Y, PHYS_DT, WORLD_W, COMBO_MAX, WORLD_H } from './core/constants';
+import { BOSS_SHARDS, CELL, BOARD_Y, COLS, FLOOR_Y, LAUNCH_X, LAUNCH_Y, PHYS_DT, WORLD_W, COMBO_MAX, WORLD_H, MIRROR_LEVEL, SHIELD_LEVEL, BOSS_EVERY } from './core/constants';
 import { formatCountdown } from './core/daily';
+import { COMBO_WINDOW_STEP, overchargeTiers, SHARD_GAIN_STEP, shardBreakdown, shardsForRun, SPECIAL_RATE_STEP, totalPurchases, UPGRADES } from './core/meta';
 import type { UpgradeId } from './core/meta';
 import { BlockType, Ev } from './core/types';
-import { Renderer, AimState, HudInfo, Mode, POPUP_COMBO, POPUP_BANNER } from './render/renderer';
+import { Renderer, AimState, HudInfo, Mode, POPUP_COMBO, POPUP_BANNER, POPUP_SUB } from './render/renderer';
 import { LIVE, TYPE_CSS } from './render/palette';
 import { themeById } from './render/themes';
 import { Audio } from './audio/audio';
@@ -97,8 +98,23 @@ const aim: AimState = { active: false, dx: 0, dy: -1, hover: false };
 const tmp = { x: 0, y: 0 };
 const hud: HudInfo = {
   dropLabels: [0, 1, 2, 3].map((n) => n <= 1 ? t('dropNext') : t('dropIn', { n })), best: data.best, levelLabel: t('level'), bestLabel: t('best'), hint: '',
-  feverLabel: t('fever'), feverChip: [`${t('feverBanner')} ×2`, `${t('feverBanner')} ×3`], coreLabel: t('coreLabel'),
+  feverLabel: t('fever'), feverChip: [`${t('feverBanner')} ×2`, `${t('feverBanner')} ×3`], coreLabel: t('coreLabel'), runShards: '',
 };
+
+/** v1.5.0 live shards this run (HUD): formatted only when the value changes (turn end / level / boss) */
+let runShardVal = -1;
+function updateRunShards(pulse = true): void {
+  const n = shardsForRun(game.score, game.rowsCleared, game.level, mode === 'normal' ? data.upgrades.shardGain : 0) + game.bossShards;
+  if (n === runShardVal) return;
+  if (pulse && n > runShardVal && runShardVal >= 0) renderer.shardPulse = 1;
+  runShardVal = n;
+  hud.runShards = `◆ ${n}`;
+}
+
+/** OVERCHARGE tiers live right now (Lab damage level × reached game-level thresholds) */
+function powerNow(): number {
+  return mode === 'normal' ? overchargeTiers(data.upgrades.damage, game.level) : 0;
+}
 
 let account: Account | null = null;
 let accountUi: AccountScreens | null = null;
@@ -210,10 +226,13 @@ function runLines(): string[] {
 function buyUpgrade(id: UpgradeId, ev: MouseEvent): void {
   if (!progress.buy(id)) return;
   screens.bought = id;
-  audio.levelUp();
+  // v1.5.0: a purchase is a level-up — fanfare (key rises with the Lab rank), flash, bigger burst
+  audio.levelUpBig(totalPurchases(data.upgrades));
   buzz('success');
+  renderer.flash(0.35);
   renderer.burstAtClient(ev.clientX, ev.clientY, BlockType.Prism);
   renderer.burstAtClient(ev.clientX, ev.clientY, BlockType.Split);
+  renderer.burstAtClient(ev.clientX, ev.clientY, BlockType.Shield);
   screens.renderLab();
   screens.renderTitle(titleView());
   account?.schedulePush();
@@ -283,6 +302,9 @@ function startRun(m: RunMode): void {
   renderer.particles.clear();
   renderer.hideBlocks = false;
   renderer.displayScore = 0;
+  runShardVal = -1;
+  updateRunShards(false);
+  renderer.ballPower = powerNow();
   renderer.setFever(false);
   renderer.feverA = 0;
   screens.setFever(false);
@@ -315,6 +337,11 @@ function startRun(m: RunMode): void {
   audio.setIntensity(1, 0);
   audio.startMusic();
   if (m !== 'normal') screens.toast(m === 'daily' ? t('dailyRun', { key: progress.todayKey }) : t('practiceNote'));
+  else if (!tutorial) {
+    // v1.5.0: show what the Lab gives this run
+    const lo = loadoutText();
+    if (lo) screens.toast(lo, 2400);
+  }
 }
 
 /** Leaving mid-run (home / restart) still ends the run: progress + shards are booked. */
@@ -451,8 +478,12 @@ function finishRun(): void {
   if (r.isBest) buzz('success');
   const title = mode === 'daily' ? t('dailyRun', { key: r.dailyKey }) : mode === 'practice' ? t('practiceRun', { key: r.dailyKey }) : t('gameOver');
   const note = mode === 'daily' ? t('dailyRecorded') : mode === 'practice' ? t('practiceNote') : '';
+  const sb = shardBreakdown(game.score, game.rowsCleared, game.level, mode === 'normal' ? data.upgrades.shardGain : 0);
+  const breakdown: [string, number][] = [[t('sb_score'), sb.score], [t('sb_rows'), sb.rows], [t('sb_level'), sb.level]];
+  if (game.bossShards > 0) breakdown.push([t('sb_boss'), game.bossShards]);
+  if (sb.bonus > 0) breakdown.push([t('sb_bonus'), sb.bonus]);
   screens.showOver({
-    score: game.score, best: data.best, isBest: r.isBest, shards: r.shards, title, note,
+    score: game.score, best: data.best, isBest: r.isBest, shards: r.shards, title, note, breakdown,
     stats: t('stats', { level: game.level, combo: game.maxCombo, blocks: game.destroyed }),
   }, () => audio.hit(12));
   for (const id of r.newThemes) screens.toast(t('unlocked', { name: t(`t_${id}` as StrKey) }), 2600);
@@ -708,6 +739,7 @@ function handleEvents(): void {
         renderer.popup(WORLD_W / 2, 470, `${t('bossDown')} +${e.v}`, '#ffffff', 56, 1.2, true, POPUP_BANNER);
         renderer.popup(e.x, e.y + 70, `+${BOSS_SHARDS} ◆`, LIVE.accent, 36, 1.2);
         audio.bossDown();
+        updateRunShards();
         buzz('success', true);
         break;
       case Ev.ShieldBreak:
@@ -716,6 +748,18 @@ function handleEvents(): void {
         renderer.addTrauma(0.2);
         buzz('medium');
         break;
+      case Ev.Overcharge:
+        // Lab OVERCHARGE paid out bonus damage on this hit
+        renderer.overchargeFx(e.x, e.y, e.v);
+        audio.overcharge();
+        break;
+      case Ev.ShieldRelay: {
+        // 0-hp protected block → its shield takes the hit
+        const r = (e.v / COLS) | 0, c = e.v % COLS;
+        renderer.shieldRelayFx(c * CELL + CELL / 2, BOARD_Y + r * CELL + CELL / 2, e.x, e.y);
+        audio.shieldRelay();
+        break;
+      }
       case Ev.MirrorBounce:
         audio.mirrorTick(); // own metallic material voice
         renderer.mirrorGlint(e.x, e.y);
@@ -749,17 +793,27 @@ function handleEvents(): void {
         progress.onBlockDestroyed();
         if (game.destroyed % 5 === 0) checkMissionsLive();
         if (hitstopCool <= 0) {
-          hitstop = Math.max(hitstop, HITSTOP_MIN + ((combo - 1) / (COMBO_MAX - 1)) * (HITSTOP_MAX - HITSTOP_MIN));
+          hitstop = Math.max(hitstop, HITSTOP_MIN + ((Math.min(9, combo) - 1) / 8) * (HITSTOP_MAX - HITSTOP_MIN));
           hitstopCool = HITSTOP_COOLDOWN;
         }
         break;
       }
       case Ev.Combo:
         audio.combo(e.v, game.fever);
-        if (e.v === 3 || e.v === 5 || e.v === 7 || e.v === COMBO_MAX) {
+        if (e.v === 3 || e.v === 5 || e.v === 7 || e.v === 9) {
           renderer.punch();
           renderer.addTrauma(0.15);
           renderer.popup(WORLD_W / 2, 300, COMBO_TXT[e.v] ?? '', e.v >= 7 ? '#ff6bf0' : '#fff275', 54, 0.8, true, POPUP_COMBO);
+        } else if (e.v >= 10 && e.v % 5 === 0) {
+          // v1.5.0: the combo climbs past 9 — milestones every 5 grow louder (×10 … ×20 points)
+          const big = Math.min(4, (e.v - 10) / 5);
+          renderer.punch();
+          renderer.addTrauma(0.2 + 0.05 * big);
+          renderer.flash(0.2 + 0.05 * big);
+          renderer.popup(WORLD_W / 2, 300, COMBO_TXT[e.v] ?? '', MILESTONE_COL[Math.min(MILESTONE_COL.length - 1, big | 0)]!, 60 + big * 6, 1.0, true, POPUP_COMBO);
+          renderer.popup(WORLD_W / 2, 350, MULT_TXT[e.v] ?? '', '#ffffff', 26, 1.0, false, POPUP_SUB);
+          audio.comboMilestone(e.v);
+          buzz('heavy');
         }
         audio.setIntensity(game.level, e.v);
         checkMissionsLive();
@@ -801,12 +855,21 @@ function handleEvents(): void {
         renderer.punch();
         buzz('success');
         break;
-      case Ev.LevelUp:
-        audio.levelUp();
+      case Ev.LevelUp: {
+        // v1.5.0: full fanfare — board sweep, flash, confetti, big banner + what this level brings
+        audio.levelUpBig(e.v);
         renderer.levelPulse = 1;
-        renderer.popup(WORLD_W / 2, 420, t('levelUp', { level: e.v }), LIVE.accent, 60, 1.2, true);
+        renderer.levelUpFx();
+        renderer.popup(WORLD_W / 2, 420, t('levelUp', { level: e.v }), LIVE.accent, 78, 1.4, true, POPUP_BANNER);
+        const pw = powerNow();
+        const sub = pw > renderer.ballPower ? t('lvPower', { n: pw }) : levelNews(e.v);
+        if (pw > renderer.ballPower) renderer.ballPower = pw;
+        if (sub) renderer.popup(WORLD_W / 2, 492, sub, '#fff275', 30, 1.6, false, POPUP_SUB);
+        buzz('success');
         audio.setIntensity(e.v, game.combo);
+        updateRunShards();
         break;
+      }
       case Ev.Descend:
         renderer.addTrauma(0.12);
         scanGimmickTips();
@@ -822,6 +885,7 @@ function handleEvents(): void {
         break;
       case Ev.TurnEnd:
         audio.setIntensity(game.level, 0);
+        updateRunShards();
         if (hud.hint === AIM_HINT && game.turn >= AIM_HINT_TURNS) {
           hud.hint = '';
           if (takeTip(data, 'aim')) progress.persist();
@@ -1006,3 +1070,29 @@ const FEVER_TXT = t('feverBanner');
 const AIM_HINT = t('aimHint');
 const AIM_HINT_TURNS = 3;
 const COMBO_TXT: string[] = Array.from({ length: COMBO_MAX + 1 }, (_, i) => `${t('combo')} ×${i}`);
+/** combo 10+ milestone subtitle: the live point multiplier */
+const MULT_TXT: string[] = Array.from({ length: COMBO_MAX + 1 }, (_, i) => t('comboMult', { m: comboMult(i) }));
+const MILESTONE_COL = ['#ff6bf0', '#ff4f7b', '#ffb347', '#7ff2ff', '#ffffff'];
+
+/** one line under the LEVEL banner: what this level brings */
+function levelNews(lv: number): string {
+  if (lv % BOSS_EVERY === 0) return t('lvNew_boss');
+  if (lv === 3) return t('lvNew_tough');
+  if (lv === MIRROR_LEVEL) return t('lvNew_mirror');
+  if (lv === SHIELD_LEVEL) return t('lvNew_shield');
+  return lv > BOSS_EVERY ? t('lvNew_hp') : '';
+}
+
+/** run-start Lab loadout line (normal runs with at least one upgrade) */
+function loadoutText(): string {
+  const u = data.upgrades;
+  if (UPGRADES.every((x) => (u[x.id] ?? 0) === 0)) return '';
+  const parts: string[] = [];
+  if (u.startBalls) parts.push(`● ×${1 + u.startBalls}`);
+  if (u.damage) parts.push(`⚡ Lv${u.damage}`);
+  if (u.comboWindow) parts.push(`⏱ +${(u.comboWindow * COMBO_WINDOW_STEP).toFixed(2)}s`);
+  if (u.specialRate) parts.push(`✦ +${Math.round(u.specialRate * SPECIAL_RATE_STEP * 100)}%`);
+  if (u.shardGain) parts.push(`◆ +${Math.round(u.shardGain * SHARD_GAIN_STEP * 100)}%`);
+  if (u.revive) parts.push('♥');
+  return `${t('loadout', { n: totalPurchases(u) })}  ${parts.join(' · ')}`;
+}

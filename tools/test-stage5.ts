@@ -27,7 +27,7 @@ function check(name: string, cond: boolean, info = ''): void {
 }
 
 // private sim internals, driven directly so the rule tests are exact
-type Internals = { destroy(r: number, c: number): void; tick(dt: number): void; damage(r: number, c: number, a: number, x: number, y: number): void; endTurn(): void };
+type Internals = { destroy(r: number, c: number): void; tick(dt: number): void; damage(r: number, c: number, a: number, x: number, y: number): void; endTurn(): void; advanceFever(dt: number): void };
 const I = (g: Game): Internals => g as unknown as Internals;
 
 function fresh(level = 1): Game {
@@ -78,8 +78,8 @@ function chain(g: Game, n: number): void {
   let k = 0;
   const next = (): void => { I(g).destroy(Math.floor(k / COLS), k % COLS); k++; };
   for (let i = 0; i < 5; i++) next();
-  g.phase = Phase.Aim; // the fever clock runs in step() (aim + flight); Aim keeps the board still
-  for (let t = 0; t < 48 && g.fever; t++) { next(); for (let s = 0; s < 36; s++) g.step(); } // a block every 0.3 s
+  // v1.5.0: the clock runs only while balls hit blocks — drive "hitting time" directly
+  for (let t = 0; t < 48 && g.fever; t++) { next(); for (let s = 0; s < 36 && g.fever; s++) I(g).advanceFever(PHYS_DT); } // a block every 0.3 s
   check('fever: never longer than 12 s from its start (combo kept alive)', !g.fever && g.feverAge <= FEVER_MAX + 1e-6 && g.feverAge >= FEVER_MAX - 0.31,
     `age=${g.feverAge.toFixed(2)}`);
   check('fever: ending by timer reports v=1', events(g, Ev.FeverEnd).some((e) => e.v === 1));
@@ -90,8 +90,7 @@ function chain(g: Game, n: number): void {
   for (let i = 0; i < 5; i++) I(g).destroy(0, i);
   g.eventCount = 0;
   let t = 0;
-  g.phase = Phase.Aim;
-  while (g.fever && t < 20) { g.comboTimer = 1; g.step(); t += PHYS_DT; }
+  while (g.fever && t < 20) { g.comboTimer = 1; I(g).advanceFever(PHYS_DT); t += PHYS_DT; }
   check('fever: base clock = 6 s', Math.abs(t - FEVER_BASE) < 2 * PHYS_DT, t.toFixed(3));
 }
 {
@@ -246,6 +245,8 @@ function botRun(seed: string): string {
   check('shield: protected block stores damage (hp 0) but does not break', g.cell(3, 3).alive && g.cell(3, 3).hp === 0 && events(g, Ev.Shielded).length === 1 && g.destroyed === 0);
   I(g).damage(3, 3, 5, 0, 0);
   check('shield: still unbreakable while the shield stands', g.cell(3, 3).alive && g.cell(3, 3).hp === 0);
+  check('shield (v1.5.0): a hit on a 0-hp protected block passes 1 damage to the shield', g.cell(4, 3).hp === 1 && events(g, Ev.ShieldRelay).length === 1);
+  g.cell(4, 3).hp = 2; // restore for the hp-2 checks below
   put(g, 5, 3, BlockType.Normal, 3);
   I(g).damage(4, 3, 1, 0, 0);
   check('shield: hp 2 — first hit only cracks it', g.cell(4, 3).alive && g.cell(4, 3).hp === 1);

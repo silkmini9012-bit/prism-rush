@@ -35,7 +35,7 @@ export type Rejection = 'too-short' | 'bad-shape' | 'score-cap' | 'duplicate-see
  */
 export function checkRun(r: RunSubmission, seenSeed: boolean): Rejection | null {
   const ints = [r.seed, r.score, r.level, r.maxCombo, r.durationMs];
-  if (!ints.every((n) => Number.isInteger(n) && n >= 0) || r.level < 1 || r.level > MAX_LEVEL || r.maxCombo > 9 ||
+  if (!ints.every((n) => Number.isInteger(n) && n >= 0) || r.level < 1 || r.level > MAX_LEVEL || r.maxCombo > 99 ||
     (r.mode !== 'daily' && r.mode !== 'casual')) return 'bad-shape';
   if (r.durationMs < MIN_DURATION_MS) return 'too-short';
   if (r.score > maxScoreFor(r.level, r.durationMs)) return 'score-cap';

@@ -136,8 +136,8 @@ async function forceGameOver(page) {
   await forceGameOver(page);
   const earned = Number(await page.locator('.over-shards').getAttribute('data-final'));
   const after = await page.evaluate(() => window.__prism.progress.data.shards);
-  const f = await page.evaluate(() => { const g = window.__prism.game; return Math.floor(Math.sqrt(g.score) * 0.13 + g.rowsCleared * 0.3 + g.level); });
-  ok('game over grants √score·0.13+rows·0.3+lv shards', earned === f && earned > 0 && after >= before + earned, `earned=${earned} formula=${f} before=${before} after=${after}`);
+  const f = await page.evaluate(() => { const g = window.__prism.game; return Math.floor(Math.sqrt(g.score) * 0.06 + g.rowsCleared * 0.3 + g.level); });
+  ok('game over grants √score·0.06+rows·0.3+lv shards', earned === f && earned > 0 && after >= before + earned, `earned=${earned} formula=${f} before=${before} after=${after}`);
   await page.screenshot({ path: `${OUT}/3-gameover.png` });
   if (DOCS) await page.screenshot({ path: `${DOCS}/v111-3-gameover.png` });
 
@@ -621,11 +621,21 @@ async function forceGameOver(page) {
     ok('S5B tips: in the HUD top strip (world y 0–64), never over the board or the drag area', tipBox.top >= tipBox.band - 1 && tipBox.bottom <= tipBox.bandEnd + 1, JSON.stringify(tipBox));
     ok('S5 fever: first overdrive shows the one-line tip, saved once', /OVERDRIVE/.test(tip) && (await p.evaluate(() => JSON.parse(localStorage.getItem('prismrush.v5')).tips.includes('fever'))), tip);
     await p.waitForFunction(() => window.__prism.game.canFire(), null, { timeout: 40000 });
-    ok('S5B fever: survives the end of the volley (combo reset) — clock keeps running', await p.evaluate(() => window.__prism.game.fever || window.__prism.game.feverAge >= 5.9));
-    await p.waitForFunction(() => !window.__prism.game.fever, null, { timeout: 15000 });
+    // v1.5.0: the clock only runs while balls hit blocks → while aiming the fever waits, paused
+    const pz = await p.evaluate(async () => {
+      const g = window.__prism.game, R = window.__prism.renderer; const l0 = g.feverLeft;
+      let pausedChip = 0; const fr = R.ctx.fillRect.bind(R.ctx);
+      R.ctx.fillRect = (x, y, w, h) => { if (w === 4 && h === 12) pausedChip++; return fr(x, y, w, h); };
+      await new Promise((r) => setTimeout(r, 1200));
+      R.ctx.fillRect = fr;
+      return { f: g.fever, run: g.feverRunning, same: g.feverLeft === l0, pausedChip, vig: document.querySelector('[data-testid=fever-vignette]').classList.contains('on') };
+    });
+    ok('S5D fever: survives the volley and stays paused while aiming (no time lost, ⏸ on the chip)', pz.f && !pz.run && pz.same && pz.pausedChip > 4 && pz.vig, JSON.stringify(pz));
+    // spend the rest of the clock as if balls kept hitting → it ends on its own
+    await p.evaluate(() => window.__prism.game.advanceFever(99));
     await p.waitForTimeout(450);
     const after = await p.evaluate(() => ({ f: window.__prism.game.fever, a: window.__prism.renderer.feverA, maxP: window.__fx.maxP, age: window.__prism.game.feverAge }));
-    ok('S5B fever: ends on its clock (≥ 6 s), visuals fade out within 0.3 s', !after.f && after.a === 0 && after.age >= 5.9, JSON.stringify(after));
+    ok('S5B fever: ends on its clock, visuals fade out within 0.3 s', !after.f && after.a === 0, JSON.stringify(after));
     ok('S5B fever: vignette gone after the fever', await p.evaluate(() => !document.querySelector('[data-testid=fever-vignette]').classList.contains('on') && +getComputedStyle(document.querySelector('[data-testid=fever-vignette]')).opacity < 0.05));
     ok('S5 fever: particles stay under the 600 cap', after.maxP <= 600, String(after.maxP));
     const spawn = await p.evaluate(() => { const R = window.__prism.renderer; const n = R.particles.count; R.setFever(true); const m = R.particles.count; R.setFever(false); return m - n; });
@@ -820,7 +830,7 @@ async function forceGameOver(page) {
     });
     await p.waitForTimeout(150);
     const bn0 = await p.evaluate(() => window.__bt.length ? window.__bt[window.__bt.length - 1][1] : '');
-    await p.evaluate(() => { const g = window.__prism.game; g.damage(g.bossRow, 2, 3, 300, 400); });
+    await p.evaluate(() => { const g = window.__prism.game; for (const b of g.grid) if (b.alive && b.type === 6) b.type = 0; g.damage(g.bossRow, 2, 3, 300, 400); });
     await p.waitForTimeout(150);
     const bn1 = await p.evaluate(() => window.__bt[window.__bt.length - 1][1]);
     ok('S5C boss bar: remaining / max shown right of the bar ("8 / 8" → "5 / 8")', bn0 === '8 / 8' && bn1 === '5 / 8', JSON.stringify([bn0, bn1]));
@@ -834,6 +844,7 @@ async function forceGameOver(page) {
       const s0 = g.score, d0 = a.bossDowns; let flash = 0, rings = 0;
       const fl = R.flash.bind(R); R.flash = (v) => { flash = Math.max(flash, v); fl(v); };
       const pw = R.prismWave.bind(R); R.prismWave = (...x) => { rings++; pw(...x); };
+      for (const b of g.grid) if (b.alive && b.type === 6) b.type = 0; // random LV10 rows may hold a shield guarding the core
       g.phase = 1; g.damage(g.bossRow, 2, 99, 300, 400);
       const bonus = g.score - s0;
       await new Promise((r) => setTimeout(r, 200));
@@ -848,6 +859,87 @@ async function forceGameOver(page) {
     const fin = await p.evaluate(() => ({ shown: Number(document.querySelector('.over-shards').dataset.final), boss: window.__prism.game.bossShards }));
     ok('S5B boss: core shards booked on the run result', fin.boss === 15 && fin.shown >= 15, JSON.stringify(fin));
     await cb.close();
+  }
+
+  // ───────────── v1.5.0: combo past 9, level-up fanfare, Lab payoff, shard breakdown, shield relay ─────────────
+  {
+    const dc = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'en-US' });
+    await dc.addInitScript(() => {
+      if (!sessionStorage.getItem('d')) {
+        sessionStorage.setItem('d', '1');
+        localStorage.setItem('prismrush.v5', JSON.stringify({ v: 5, plays: 3, tutorialDone: true, shards: 600, tips: ['fever', 'mirror', 'shield', 'boss', 'aim'], upgrades: { damage: 2, startBalls: 1 }, labPurchases: 3 }));
+      }
+    });
+    const p = await dc.newPage(); watch(p, 'v150');
+    await boot(p);
+    // Lab: a purchase is a level-up (ribbon Lv a → b, rank bar, fanfare)
+    await p.click('[data-testid=lab]'); await p.waitForTimeout(300);
+    ok('S5D lab: rank shown (levels bought / all)', /Lab rank 3 \/ 18/.test((await p.locator('[data-testid=lab-rank]').textContent()) || ''));
+    const lu0 = await p.evaluate(() => window.__prism.audio.levelUps);
+    await p.click('[data-testid=buy-comboWindow]'); await p.waitForTimeout(200);
+    const rib = (await p.locator('[data-testid=up-ribbon]').textContent()) || '';
+    ok('S5D lab: purchase → "LEVEL UP! Lv0 → Lv1" ribbon on that card + fanfare + rank 4 / 18', /LEVEL UP! Lv0 → Lv1/.test(rib) && (await p.evaluate(() => window.__prism.audio.levelUps)) === lu0 + 1 &&
+      /Lab rank 4 \/ 18/.test((await p.locator('[data-testid=lab-rank]').textContent()) || ''), rib);
+    await p.screenshot({ path: `${OUT}/s5d-lab-levelup.png` });
+    await p.evaluate(() => window.__prism.back()); await p.waitForTimeout(250);
+    // run start: the Lab loadout is shown
+    await p.evaluate(() => { window.__toasts = []; const el = document.querySelector('.toast'); new MutationObserver(() => window.__toasts.push(el.textContent)).observe(el, { childList: true, characterData: true, subtree: true }); });
+    await play(p);
+    const lo = await p.evaluate(() => window.__toasts.join(' | '));
+    ok('S5D run start: Lab loadout line (balls, overcharge, combo window)', /LAB 4/.test(lo) && /● ×2/.test(lo) && /⚡ Lv2/.test(lo) && /⏱ \+0\.08s/.test(lo), lo);
+    ok('S5D HUD: live run shards counter', /^◆ \d+$/.test(await p.evaluate(() => window.__prism.hud.runShards)));
+    // level-up fanfare: LV2 brings OVERCHARGE 1 online, LV3 announces tough blocks
+    await p.evaluate(() => {
+      const P = window.__prism, R = P.renderer; window.__lv = { pops: [], sweep: 0 };
+      const pop = R.popup.bind(R); R.popup = (x, y, text, col, size, ...rest) => { window.__lv.pops.push([text, size]); pop(x, y, text, col, size, ...rest); };
+      const fx = R.levelUpFx.bind(R); R.levelUpFx = () => { window.__lv.sweep++; fx(); };
+      const g = P.game; for (const b of g.grid) b.alive = false;
+      const put = (r, c) => { const b = g.cell(r, c); b.alive = true; b.type = 0; b.hp = b.maxHp = 1; b.fuse = -1; };
+      put(8, 6); put(2, 2); g.rowsCleared = 4; g.phase = 1; g.destroy(8, 6);
+    });
+    await p.waitForTimeout(500);
+    const lv2 = await p.evaluate(() => ({ lv: window.__prism.game.level, pops: window.__lv.pops, sweep: window.__lv.sweep, pw: window.__prism.renderer.ballPower, lu: window.__prism.audio.levelUps, pulse: window.__prism.renderer.shardPulse }));
+    ok('S5D level up: banner (big), board sweep, fanfare, OVERCHARGE 1 online subtitle, ball power up', lv2.lv === 2 && lv2.sweep === 1 && lv2.pops.some((x) => x[0] === 'LEVEL 2' && x[1] >= 76) &&
+      lv2.pops.some((x) => /OVERCHARGE 1 online/.test(x[0])) && lv2.pw === 1 && lv2.lu >= lu0 + 2, JSON.stringify(lv2));
+    await p.screenshot({ path: `${OUT}/s5d-levelup.png` });
+    await p.waitForFunction(() => window.__prism.game.canFire(), null, { timeout: 20000 });
+    await p.evaluate(() => { const g = window.__prism.game; for (const b of g.grid) b.alive = false; const b = g.cell(8, 6); b.alive = true; b.type = 0; b.hp = b.maxHp = 1; g.cell(2, 2).alive = true; g.cell(2, 2).hp = 9; g.rowsCleared = 9; g.phase = 1; g.destroy(8, 6); });
+    await p.waitForTimeout(400);
+    ok('S5D level up: LV3 subtitle says what is new (tough blocks)', await p.evaluate(() => window.__lv.pops.some((x) => /TOUGH blocks join/.test(x[0]))));
+    // combo past 9: 15 in a row → COMBO ×10 / ×15 milestones with the point multiplier
+    await p.waitForFunction(() => window.__prism.game.canFire(), null, { timeout: 20000 });
+    await p.evaluate(() => {
+      const g = window.__prism.game; for (const b of g.grid) b.alive = false;
+      for (let i = 0; i < 21; i++) { const b = g.cell(1 + Math.floor(i / 7), i % 7); b.alive = true; b.type = 0; b.hp = b.maxHp = 1; b.fuse = -1; }
+      const b = g.cell(7, 0); b.alive = true; b.type = 0; b.hp = b.maxHp = 99;
+      g.phase = 1; g.comboTimer = 0;
+      for (let i = 0; i < 15; i++) g.destroy(1 + Math.floor(i / 7), i % 7);
+    });
+    await p.waitForTimeout(400);
+    const cb = await p.evaluate(() => ({ max: window.__prism.game.maxCombo, pops: window.__lv.pops.map((x) => x[0]).filter((x) => /COMBO|points/.test(x)) }));
+    ok('S5D combo: climbs past 9 with milestones at 10 / 15 (+ "×9 / ×12 points")', cb.max === 15 && cb.pops.includes('COMBO ×10') && cb.pops.includes('COMBO ×15') && cb.pops.includes('×12 points'), JSON.stringify(cb));
+    // shield relay visual
+    await p.waitForFunction(() => window.__prism.game.canFire(), null, { timeout: 20000 });
+    const rl = await p.evaluate(async () => {
+      const P = window.__prism, g = P.game, R = P.renderer; for (const b of g.grid) b.alive = false;
+      const put = (r, c, t, hp) => { const b = g.cell(r, c); b.alive = true; b.type = t; b.hp = b.maxHp = hp; b.fuse = -1; };
+      put(6, 6, 6, 2); put(5, 6, 1, 1); put(6, 5, 1, 1); put(7, 6, 1, 1); put(5, 5, 1, 1); put(7, 5, 1, 1); put(0, 0, 0, 50);
+      let n = 0; const f = R.shieldRelayFx.bind(R); R.shieldRelayFx = (...a) => { n++; f(...a); };
+      g.phase = 1; g.damage(5, 6, 1, 0, 0); g.damage(5, 6, 1, 0, 0); g.damage(5, 6, 1, 0, 0);
+      await new Promise((r) => setTimeout(r, 300));
+      return { n, shield: g.cell(6, 6).alive, freed: [[5, 6], [6, 5], [7, 6]].every(([r, c]) => !g.cell(r, c).alive) };
+    });
+    ok('S5D shield fortress: 0-hp hits relay to the walled-in shield (gold beam), it breaks and frees the ring', rl.n === 2 && !rl.shield && rl.freed, JSON.stringify(rl));
+    // game over: shard breakdown adds up to the total
+    await forceGameOver(p);
+    await p.waitForTimeout(1200);
+    const br = await p.evaluate(() => {
+      const rows = [...document.querySelectorAll('[data-testid=shard-breakdown] .sb-row')].map((r) => [r.children[0].textContent, Number(r.children[1].textContent.replace(/[^\d]/g, ''))]);
+      return { rows, sum: rows.reduce((n, r) => n + r[1], 0), total: Number(document.querySelector('.over-shards').dataset.final) };
+    });
+    ok('S5D game over: shard breakdown (score / rows / level …) adds up to the shards earned', br.rows.length >= 3 && br.sum === br.total && /Score/.test(br.rows[0][0]), JSON.stringify(br));
+    await p.screenshot({ path: `${OUT}/s5d-breakdown.png` });
+    await dc.close();
   }
   // 5C: the aim hint retires after the first 3 turns ever (saved once)
   {

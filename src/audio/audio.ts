@@ -625,6 +625,111 @@ export class Audio {
     this.destroy(false, -5);
   }
 
+  /**
+   * v1.5.0 LEVEL UP fanfare: sub hit + rising major arpeggio (key climbs a semitone per level,
+   * wrapping each octave) + a bright held chord and a shimmer sweep. ~1 s.
+   */
+  levelUpBig(level: number): void {
+    if (!this.ok()) return;
+    const ctx = this.ctx!, t = ctx.currentTime;
+    const key = (Math.max(1, level) - 1) % 12;
+    const sub = ctx.createOscillator(), sg = ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(110, t);
+    sub.frequency.exponentialRampToValueAtTime(45, t + 0.25);
+    sg.gain.setValueAtTime(0.32, t);
+    sg.gain.exponentialRampToValueAtTime(0.0001, t + 0.32);
+    sub.connect(sg).connect(this.sfx);
+    sub.start(t); sub.stop(t + 0.34);
+    const arp = [60, 64, 67, 72, 76, 79, 84];
+    arp.forEach((m, i) => {
+      const o = ctx.createOscillator(), gnode = ctx.createGain();
+      o.type = i % 2 ? 'triangle' : 'square';
+      o.frequency.value = midiHz(m + key);
+      const st = t + i * 0.045;
+      gnode.gain.setValueAtTime(0.0001, st);
+      gnode.gain.linearRampToValueAtTime(0.07 * comboGain(m - 60), st + 0.01);
+      gnode.gain.exponentialRampToValueAtTime(0.0001, st + 0.28);
+      o.connect(gnode).connect(this.sfx);
+      o.start(st); o.stop(st + 0.3);
+    });
+    for (const m of [72, 76, 79, 84]) {
+      const o = ctx.createOscillator(), gnode = ctx.createGain();
+      o.type = 'triangle';
+      o.frequency.value = midiHz(m + key);
+      const st = t + 0.32;
+      gnode.gain.setValueAtTime(0.0001, st);
+      gnode.gain.linearRampToValueAtTime(0.045, st + 0.02);
+      gnode.gain.exponentialRampToValueAtTime(0.0001, st + 0.75);
+      o.connect(gnode).connect(this.sfx);
+      o.start(st); o.stop(st + 0.78);
+    }
+    const src = ctx.createBufferSource(), f = ctx.createBiquadFilter(), ng = ctx.createGain();
+    src.buffer = this.noise;
+    f.type = 'bandpass'; f.Q.value = 3;
+    f.frequency.setValueAtTime(1500, t + 0.2);
+    f.frequency.exponentialRampToValueAtTime(11000, t + 0.9);
+    ng.gain.setValueAtTime(0.0001, t + 0.2);
+    ng.gain.linearRampToValueAtTime(0.08, t + 0.4);
+    ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.95);
+    src.connect(f).connect(ng).connect(this.sfx);
+    src.start(t + 0.2, Math.random() * 0.3); src.stop(t + 0.97);
+    this.levelUps++;
+  }
+
+  /** fanfares played (tests / debug) */
+  levelUps = 0;
+
+  /** v1.5.0 combo 10/15/20 … milestone: octave sparkle over the ladder note */
+  comboMilestone(n: number): void {
+    if (!this.ok()) return;
+    const ctx = this.ctx!, t = ctx.currentTime;
+    const step = Math.min(6, Math.floor(n / 5) - 2);
+    [0, 7, 12].forEach((d, i) => {
+      const o = ctx.createOscillator(), gnode = ctx.createGain();
+      o.type = 'square';
+      o.frequency.value = midiHz(C4_MIDI + 19 + step * 2 + d);
+      const st = t + i * 0.035;
+      gnode.gain.setValueAtTime(0.0001, st);
+      gnode.gain.linearRampToValueAtTime(0.05, st + 0.008);
+      gnode.gain.exponentialRampToValueAtTime(0.0001, st + 0.22);
+      o.connect(gnode).connect(this.sfx);
+      o.start(st); o.stop(st + 0.24);
+    });
+  }
+
+  private lastOver = 0;
+
+  /** v1.5.0 Lab OVERCHARGE bonus hit: short bright zap (rate-limited) */
+  overcharge(): void {
+    if (!this.ok()) return;
+    const ctx = this.ctx!, t = ctx.currentTime;
+    if (t - this.lastOver < 0.07) return;
+    this.lastOver = t;
+    const o = ctx.createOscillator(), gnode = ctx.createGain();
+    o.type = 'sawtooth';
+    o.frequency.setValueAtTime(1800, t);
+    o.frequency.exponentialRampToValueAtTime(600, t + 0.06);
+    gnode.gain.setValueAtTime(0.05, t);
+    gnode.gain.exponentialRampToValueAtTime(0.0001, t + 0.07);
+    o.connect(gnode).connect(this.sfx);
+    o.start(t); o.stop(t + 0.08);
+  }
+
+  /** v1.5.0 a 0-hp protected block passed the hit to its shield: metallic zip upward */
+  shieldRelay(): void {
+    if (!this.ok()) return;
+    const ctx = this.ctx!, t = ctx.currentTime;
+    const o = ctx.createOscillator(), gnode = ctx.createGain();
+    o.type = 'square';
+    o.frequency.setValueAtTime(midiHz(67), t);
+    o.frequency.exponentialRampToValueAtTime(midiHz(91), t + 0.09);
+    gnode.gain.setValueAtTime(0.05, t);
+    gnode.gain.exponentialRampToValueAtTime(0.0001, t + 0.12);
+    o.connect(gnode).connect(this.sfx);
+    o.start(t); o.stop(t + 0.13);
+  }
+
   levelUp(): void {
     if (!this.ok()) return;
     const ctx = this.ctx!, t = ctx.currentTime;
